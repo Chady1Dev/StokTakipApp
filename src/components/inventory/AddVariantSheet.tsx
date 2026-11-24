@@ -1,0 +1,368 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Minus, Plus, X } from 'lucide-react';
+import type { SeriesName } from '../../types/inventory';
+import { useInventory } from '../../store/InventoryContext';
+import { SAMSUNG_COLOR_PRESETS, resolveColorHex } from '../../utils/colors';
+import { inferSeriesFromModel } from '../../utils/noteParser';
+
+export interface AddVariantSheetProps {
+  isOpen: boolean;
+  onClose: () => void;
+  initialBarcode?: string;
+}
+
+const SERIES_OPTIONS: SeriesName[] = ['S Serisi', 'Z Serisi', 'A Serisi', 'Diğer'];
+
+const MODEL_QUICK_PICKS: Record<SeriesName, string[]> = {
+  'S Serisi': ['Galaxy S26 Ultra', 'Galaxy S26+', 'Galaxy S26', 'Galaxy S26 FE'],
+  'Z Serisi': ['Galaxy Z Fold7', 'Galaxy Z Flip7'],
+  'A Serisi': ['Galaxy A56 5G', 'Galaxy A36 5G'],
+  Diğer: ['Galaxy M56 5G'],
+};
+
+const STORAGE_OPTIONS = ['128 GB', '256 GB', '512 GB', '1 TB'];
+
+export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantSheetProps) {
+  const { addVariant } = useInventory();
+
+  const [series, setSeries] = useState<SeriesName>('S Serisi');
+  const [model, setModel] = useState('Galaxy S26');
+  const [storage, setStorage] = useState('256 GB');
+  const [colorName, setColorName] = useState('Siyah');
+  const [skuCode, setSkuCode] = useState('');
+  const [quantity, setQuantity] = useState(1);
+  const [minStock, setMinStock] = useState(2);
+  const [barcode, setBarcode] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSeries('S Serisi');
+      setModel('Galaxy S26');
+      setStorage('256 GB');
+      setColorName('Siyah');
+      setSkuCode('');
+      setQuantity(1);
+      setMinStock(2);
+      setBarcode(initialBarcode?.trim() ?? '');
+      setError('');
+      setSubmitting(false);
+    }
+  }, [isOpen, initialBarcode]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  const handleSelectSeries = (nextSeries: SeriesName) => {
+    setSeries(nextSeries);
+    const picks = MODEL_QUICK_PICKS[nextSeries];
+    if (picks.length > 0) {
+      setModel(picks[0]);
+    }
+  };
+
+  const handleModelChange = (val: string) => {
+    setModel(val);
+    if (val.trim()) {
+      setSeries(inferSeriesFromModel(val));
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanModel = model.trim();
+    const cleanStorage = storage.trim();
+    const cleanColor = colorName.trim();
+
+    if (!cleanModel || !cleanStorage || !cleanColor) {
+      setError('Lütfen model, hafıza ve renk alanlarını doldurun.');
+      return;
+    }
+
+    setError('');
+    setSubmitting(true);
+    try {
+      const cleanBarcode = barcode.trim().replace(/[\s-]/g, '');
+      await addVariant({
+        series,
+        model: cleanModel,
+        storage: cleanStorage,
+        colorName: cleanColor,
+        colorHex: resolveColorHex(cleanColor),
+        skuCode: skuCode.trim() || undefined,
+        quantity: Math.max(0, quantity),
+        minStock: Math.max(0, minStock),
+        barcodes: cleanBarcode ? [cleanBarcode] : [],
+      });
+      onClose();
+    } catch {
+      setError('Varyant eklenirken bir sorun oluştu.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Yeni varyant ekle"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 backdrop-blur-xs animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-t-3xl bg-white dark:bg-[#131A2A] border-t border-slate-200 dark:border-slate-800 px-5 pt-3 pb-6 pb-safe shadow-2xl animate-sheet-up"
+      >
+        <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-3" />
+
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-50">
+              Yeni Cihaz Varyantı Ekle
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Model, kapasite, renk ve başlangıç stoğunu belirleyin.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Kapat"
+            className="min-w-[42px] min-h-[42px] rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300 flex items-center justify-center"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-4">
+          {/* Seri Seçimi */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              Seri
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {SERIES_OPTIONS.map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => handleSelectSeries(opt)}
+                  className={`min-h-[42px] px-3.5 rounded-full text-xs font-bold transition-colors ${
+                    series === opt
+                      ? 'bg-[#1428A0] dark:bg-[#2962FF] text-white'
+                      : 'bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Model Seçimi / Özel */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              Model
+            </label>
+            <div className="flex flex-wrap gap-1.5 mb-2">
+              {MODEL_QUICK_PICKS[series].map((pick) => (
+                <button
+                  key={pick}
+                  type="button"
+                  onClick={() => setModel(pick)}
+                  className={`min-h-[42px] px-3 rounded-xl text-xs font-bold transition-colors ${
+                    model === pick
+                      ? 'bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 ring-1 ring-[#1428A0]/30 dark:ring-blue-400/40'
+                      : 'bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {pick}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={model}
+              onChange={(e) => handleModelChange(e.target.value)}
+              placeholder="Örn: Galaxy S26 Ultra"
+              className="w-full min-h-[42px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold"
+            />
+          </div>
+
+          {/* Kapasite */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              Depolama
+            </label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {STORAGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setStorage(opt)}
+                  className={`min-h-[42px] rounded-xl text-xs font-extrabold transition-colors ${
+                    storage === opt
+                      ? 'bg-[#1428A0] dark:bg-[#2962FF] text-white'
+                      : 'bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Renk Seçimi */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              Renk
+            </label>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1.5">
+              {SAMSUNG_COLOR_PRESETS.map((preset) => {
+                const active = colorName.toLocaleLowerCase('tr-TR') === preset.name.toLocaleLowerCase('tr-TR');
+                return (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    onClick={() => setColorName(preset.name)}
+                    className={`min-h-[42px] px-3 rounded-full text-xs font-bold shrink-0 flex items-center gap-1.5 border ${
+                      active
+                        ? 'border-[#1428A0] dark:border-blue-400 bg-[#E8ECFA]/60 dark:bg-blue-500/20 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1B2438] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full ring-1 ring-black/15 dark:ring-white/20 shrink-0"
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                    <span>{preset.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-1.5 flex items-center gap-2">
+              <span
+                className="w-8 h-8 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/20"
+                style={{ backgroundColor: resolveColorHex(colorName) }}
+              />
+              <input
+                type="text"
+                value={colorName}
+                onChange={(e) => setColorName(e.target.value)}
+                placeholder="Renk adı (ör. Açık Mavi)"
+                className="flex-1 min-w-0 min-h-[42px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold"
+              />
+            </div>
+          </div>
+
+          {/* Başlangıç Adedi & Kritik Eşik */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Başlangıç Adedi
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(0, q - 1))}
+                  aria-label="Adet azalt"
+                  className="min-w-[42px] min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1B2438] flex items-center justify-center"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={quantity}
+                  onChange={(e) => setQuantity(Math.max(0, Number.parseInt(e.target.value, 10) || 0))}
+                  className="w-full min-h-[42px] rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-center text-sm font-extrabold tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => q + 1)}
+                  aria-label="Adet artır"
+                  className="min-w-[42px] min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1B2438] flex items-center justify-center"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Kritik Eşik
+              </label>
+              <input
+                type="number"
+                min={0}
+                inputMode="numeric"
+                value={minStock}
+                onChange={(e) => setMinStock(Math.max(0, Number.parseInt(e.target.value, 10) || 0))}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-center text-sm font-extrabold tabular-nums"
+              />
+            </div>
+          </div>
+
+          {/* SKU & Opsiyonel Barkod */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                SKU Kodu (Opsiyonel)
+              </label>
+              <input
+                type="text"
+                value={skuCode}
+                onChange={(e) => setSkuCode(e.target.value)}
+                placeholder="SM-S948..."
+                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                EAN Barkod (Opsiyonel)
+              </label>
+              <input
+                type="text"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                placeholder="8806095..."
+                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          {error && (
+            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">
+              {error}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full min-h-[46px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-sm font-extrabold shadow-sm active:scale-[0.99] transition-transform disabled:opacity-50"
+          >
+            {submitting ? 'Ekleniyor...' : 'Varyantı Stoğa Ekle'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

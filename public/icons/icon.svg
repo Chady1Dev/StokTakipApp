@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3AD8" />
+      <stop offset="100%" stop-color="#1428A0" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#bgGrad)" />
+  <!-- Sleek Galaxy phone silhouette -->
+  <rect x="136" y="76" width="240" height="360" rx="40" stroke="#FFFFFF" stroke-width="20" fill="#0F1F7A" fill-opacity="0.35" />
+  <!-- Top speaker / camera dot -->
+  <circle cx="256" cy="110" r="8" fill="#FFFFFF" />
+  <!-- Barcode motif inside phone screen -->
+  <g fill="#FFFFFF">
+    <rect x="176" y="164" width="14" height="148" rx="4" />
+    <rect x="202" y="164" width="8" height="148" rx="3" />
+    <rect x="222" y="164" width="20" height="148" rx="4" />
+    <rect x="254" y="164" width="10" height="148" rx="3" />
+    <rect x="276" y="164" width="18" height="148" rx="4" />
+    <rect x="306" y="164" width="8" height="148" rx="3" />
+    <rect x="324" y="164" width="12" height="148" rx="4" />
+  </g>
+  <!-- Laser scan accent line -->
+  <rect x="160" y="234" width="192" height="10" rx="5" fill="#60A5FA" />
+  <!-- Bottom indicator -->
+  <rect x="218" y="394" width="76" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.85" />
+</svg>

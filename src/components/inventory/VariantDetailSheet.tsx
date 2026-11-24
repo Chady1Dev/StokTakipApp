@@ -1,0 +1,391 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Barcode,
+  Check,
+  Minus,
+  Plus,
+  ScanBarcode,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { MovementType, StockVariant } from '../../types/inventory';
+import { useInventory } from '../../store/InventoryContext';
+
+export interface VariantDetailSheetProps {
+  variant: StockVariant | null;
+  onClose: () => void;
+  onOpenBindScanner: (variant: StockVariant) => void;
+}
+
+const MOVEMENT_LABEL: Record<MovementType, string> = {
+  sale: 'Satış',
+  restock: 'Giriş',
+  adjust: 'Düzeltme',
+  return: 'İade',
+  init: 'Başlangıç',
+};
+
+export function VariantDetailSheet({
+  variant,
+  onClose,
+  onOpenBindScanner,
+}: VariantDetailSheetProps) {
+  const {
+    variants,
+    movements,
+    updateVariant,
+    deleteVariant,
+    bindBarcodeToVariant,
+    unbindBarcodeFromVariant,
+  } = useInventory();
+
+  const liveVariant = useMemo(() => {
+    if (!variant) {
+      return null;
+    }
+    return variants.find((v) => v.id === variant.id) ?? variant;
+  }, [variants, variant]);
+
+  const [qtyDraft, setQtyDraft] = useState<string>('0');
+  const [minStockDraft, setMinStockDraft] = useState<string>('2');
+  const [manualBarcode, setManualBarcode] = useState('');
+  const [savedFeedback, setSavedFeedback] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (liveVariant) {
+      setQtyDraft(String(liveVariant.quantity));
+      setMinStockDraft(String(liveVariant.minStock));
+      setManualBarcode('');
+      setSavedFeedback(false);
+      setConfirmDelete(false);
+    }
+  }, [liveVariant?.id, liveVariant?.quantity, liveVariant?.minStock]);
+
+  useEffect(() => {
+    if (!liveVariant) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [liveVariant, onClose]);
+
+  const recentMovements = useMemo(() => {
+    if (!liveVariant) {
+      return [];
+    }
+    return movements.filter((m) => m.variantId === liveVariant.id).slice(0, 5);
+  }, [movements, liveVariant]);
+
+  if (!liveVariant) {
+    return null;
+  }
+
+  const parsedQty = Math.max(0, Number.parseInt(qtyDraft, 10) || 0);
+  const parsedMinStock = Math.max(0, Number.parseInt(minStockDraft, 10) || 0);
+
+  const handleSaveNumbers = async (e: FormEvent) => {
+    e.preventDefault();
+    await updateVariant(liveVariant.id, {
+      quantity: parsedQty,
+      minStock: parsedMinStock,
+    });
+    setSavedFeedback(true);
+    window.setTimeout(() => setSavedFeedback(false), 1800);
+  };
+
+  const handleAddManualBarcode = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = manualBarcode.trim();
+    if (!cleaned) {
+      return;
+    }
+    await bindBarcodeToVariant(liveVariant.id, cleaned);
+    setManualBarcode('');
+  };
+
+  const handleDelete = async () => {
+    await deleteVariant(liveVariant.id);
+    onClose();
+  };
+
+  const formattedUpdatedAt = (() => {
+    const d = new Date(liveVariant.updatedAt);
+    if (Number.isNaN(d.getTime())) {
+      return '';
+    }
+    return d.toLocaleString('tr-TR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  })();
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${liveVariant.model} ${liveVariant.colorName} detayları`}
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 backdrop-blur-xs animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl bg-white dark:bg-[#131A2A] border-t border-slate-200 dark:border-slate-800 px-5 pt-3 pb-6 pb-safe shadow-2xl animate-sheet-up"
+      >
+        <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-3" />
+
+        {/* Başlık */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className="w-10 h-10 rounded-full shrink-0 ring-2 ring-black/10 dark:ring-white/20 shadow-inner"
+              style={{ backgroundColor: liveVariant.colorHex }}
+            />
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-[#1428A0] dark:text-[#60A5FA]">
+                {liveVariant.series} • {liveVariant.storage}
+              </p>
+              <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-50 truncate">
+                {liveVariant.model}
+              </h2>
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
+                {liveVariant.colorName}
+                {liveVariant.skuCode ? ` • ${liveVariant.skuCode}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Kapat"
+            className="min-w-[42px] min-h-[42px] rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+          Son güncelleme: <span className="font-semibold">{liveVariant.updatedBy}</span>
+          {formattedUpdatedAt ? ` • ${formattedUpdatedAt}` : ''}
+        </p>
+
+        {/* Adet ve Kritik Eşik Düzenleyici */}
+        <form
+          onSubmit={(e) => void handleSaveNumbers(e)}
+          className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438]/70 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Stok Adedi
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setQtyDraft(String(Math.max(0, parsedQty - 1)))}
+                  aria-label="Adet azalt"
+                  className="min-w-[42px] min-h-[42px] rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={qtyDraft}
+                  onChange={(e) => setQtyDraft(e.target.value)}
+                  className="w-full min-h-[42px] px-2 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-center text-sm font-extrabold tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => setQtyDraft(String(parsedQty + 1))}
+                  aria-label="Adet artır"
+                  className="min-w-[42px] min-h-[42px] rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Kritik Uyarı Eşiği
+              </label>
+              <input
+                type="number"
+                min={0}
+                inputMode="numeric"
+                value={minStockDraft}
+                onChange={(e) => setMinStockDraft(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-center text-sm font-extrabold tabular-nums"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="w-full min-h-[44px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform"
+          >
+            {savedFeedback ? (
+              <>
+                <Check className="w-4 h-4" />
+                <span>Kaydedildi</span>
+              </>
+            ) : (
+              <span>Kaydet</span>
+            )}
+          </button>
+        </form>
+
+        {/* Bağlı Barkodlar */}
+        <div className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438]/70 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <Barcode className="w-4 h-4 text-[#1428A0] dark:text-[#60A5FA]" />
+              <span>Kayıtlı Barkodlar ({liveVariant.barcodes.length})</span>
+            </h3>
+          </div>
+
+          {liveVariant.barcodes.length > 0 ? (
+            <div className="space-y-1.5">
+              {liveVariant.barcodes.map((code) => (
+                <div
+                  key={code}
+                  className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-700"
+                >
+                  <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                    {code}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void unbindBarcodeFromVariant(liveVariant.id, code)}
+                    aria-label={`${code} barkodunu kaldır`}
+                    className="min-w-[42px] min-h-[42px] -my-1 -mr-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 flex items-center justify-center"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">
+              Bu varyanta henüz barkod bağlanmamış. Kamerayla veya elle ekleyin.
+            </p>
+          )}
+
+          <form onSubmit={(e) => void handleAddManualBarcode(e)} className="flex gap-2">
+            <input
+              type="text"
+              value={manualBarcode}
+              onChange={(e) => setManualBarcode(e.target.value)}
+              placeholder="EAN-13 barkod girin..."
+              className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-xs font-mono"
+            />
+            <button
+              type="submit"
+              className="min-h-[42px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold shrink-0"
+            >
+              Ekle
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={() => onOpenBindScanner(liveVariant)}
+            className="w-full min-h-[44px] rounded-2xl bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.99] transition-transform"
+          >
+            <ScanBarcode className="w-4 h-4" />
+            <span>Kamera ile Barkod Bağla</span>
+          </button>
+        </div>
+
+        {/* Son 5 Hareket */}
+        <div className="mt-4">
+          <h3 className="text-xs font-extrabold text-slate-800 dark:text-slate-100 mb-2">
+            Son Hareketler
+          </h3>
+          {recentMovements.length > 0 ? (
+            <div className="space-y-1.5">
+              {recentMovements.map((m) => {
+                const timeStr = new Date(m.createdAt).toLocaleString('tr-TR', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                const sign = m.delta > 0 ? `+${m.delta}` : String(m.delta);
+                return (
+                  <div
+                    key={m.id}
+                    className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#1B2438]/60 border border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {MOVEMENT_LABEL[m.type]} ({sign}) • {m.staffName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {timeStr}
+                        {m.note ? ` • ${m.note}` : ''}
+                      </p>
+                    </div>
+                    <span className="tabular-nums font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                      {m.prevQty} → {m.newQty}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Bu varyant için henüz hareket kaydı yok.
+            </p>
+          )}
+        </div>
+
+        {/* Varyantı Sil */}
+        <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-800">
+          {!confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="w-full min-h-[44px] rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-extrabold flex items-center justify-center gap-1.5"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Varyantı Sil</span>
+            </button>
+          ) : (
+            <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 p-3 space-y-2">
+              <p className="text-xs font-bold text-rose-800 dark:text-rose-200 text-center">
+                Bu varyant kalıcı olarak silinsin mi?
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="min-h-[42px] rounded-xl bg-white dark:bg-[#131A2A] text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDelete()}
+                  className="min-h-[42px] rounded-xl bg-rose-600 text-white text-xs font-extrabold"
+                >
+                  Evet, Sil
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
