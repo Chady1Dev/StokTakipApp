@@ -24,7 +24,7 @@ function DeepLinkOnboardingModal() {
   } = useInventory();
 
   const [nameInput, setNameInput] = useState(() =>
-    staffName === 'Mert' ? 'Selin' : staffName
+    staffName === 'Sefa' ? 'Gül' : staffName
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +91,7 @@ function DeepLinkOnboardingModal() {
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
           <div className="flex gap-2">
-            {['Selin', 'Mert'].map((preset) => {
+            {['Gül', 'Sefa'].map((preset) => {
               const active = nameInput.trim().toLowerCase() === preset.toLowerCase();
               return (
                 <button
@@ -123,7 +123,7 @@ function DeepLinkOnboardingModal() {
               type="text"
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="Örn: Selin"
+              placeholder="Örn: Gül"
               maxLength={32}
               className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1428A0]"
             />

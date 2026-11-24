@@ -91,7 +91,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S731BLGD-TUR',
       quantity: 4,
       eanPrefix: '880609510001',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -102,7 +102,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S731BZKD-TUR',
       quantity: 3,
       eanPrefix: '880609510002',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -113,7 +113,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S731BLGE-TUR',
       quantity: 5,
       eanPrefix: '880609510003',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[0],
     },
     {
@@ -124,7 +124,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S731BZKE-TUR',
       quantity: 6,
       eanPrefix: '880609510004',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[1],
     },
     {
@@ -135,7 +135,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S731BLBE-TUR',
       quantity: 3,
       eanPrefix: '880609510005',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
 
@@ -148,7 +148,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S941BLBD-TUR',
       quantity: 4,
       eanPrefix: '880609510030',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayMorning,
     },
     {
@@ -159,7 +159,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S941BZKD-TUR',
       quantity: 5,
       eanPrefix: '880609510031',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -171,7 +171,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       quantity: 11,
       eanPrefix: '880609510006',
       explicitBarcode: SEED_BLUE_256_EAN,
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[2],
     },
     {
@@ -182,7 +182,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S941BZWE-TUR',
       quantity: 7,
       eanPrefix: '880609510007',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -193,7 +193,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S941BZKE-TUR',
       quantity: 11,
       eanPrefix: '880609510008',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[3],
     },
     {
@@ -204,7 +204,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S941BLVE-TUR',
       quantity: 13,
       eanPrefix: '880609510009',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[0],
     },
 
@@ -217,7 +217,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S946BLBE-TUR',
       quantity: 6,
       eanPrefix: '880609510010',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -228,7 +228,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S946BZKE-TUR',
       quantity: 2,
       eanPrefix: '880609510011',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[4],
     },
     {
@@ -239,7 +239,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S946BZWE-TUR',
       quantity: 4,
       eanPrefix: '880609510012',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -250,7 +250,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S946BLVE-TUR',
       quantity: 3,
       eanPrefix: '880609510013',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayMorning,
     },
     {
@@ -261,7 +261,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S946BZKG-TUR',
       quantity: 3,
       eanPrefix: '880609510032',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -272,7 +272,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S946BLBG-TUR',
       quantity: 2,
       eanPrefix: '880609510033',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayMorning,
     },
 
@@ -285,7 +285,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BLBE-TUR',
       quantity: 2,
       eanPrefix: '880609510014',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -296,7 +296,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BZKE-TUR',
       quantity: 5,
       eanPrefix: '880609510015',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[5],
     },
     {
@@ -307,7 +307,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BZTE-TUR',
       quantity: 3,
       eanPrefix: '880609510016',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -318,7 +318,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BLVG-TUR',
       quantity: 1,
       eanPrefix: '880609510017',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[6],
     },
     {
@@ -330,7 +330,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       quantity: 12,
       eanPrefix: '880609510018',
       explicitBarcode: SEED_ULTRA_512_BLACK_EAN,
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[1],
     },
     {
@@ -341,7 +341,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BZWG-TUR',
       quantity: 4,
       eanPrefix: '880609510019',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -352,7 +352,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BLBG-TUR',
       quantity: 0,
       eanPrefix: '880609510020',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[4],
     },
     {
@@ -363,7 +363,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BZKH-TUR',
       quantity: 2,
       eanPrefix: '880609510021',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -374,7 +374,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-S948BZTH-TUR',
       quantity: 1,
       eanPrefix: '880609510022',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
 
@@ -387,7 +387,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F966BZSE-TUR',
       quantity: 2,
       eanPrefix: '880609520001',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -398,7 +398,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F966BZKE-TUR',
       quantity: 3,
       eanPrefix: '880609520002',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[2],
     },
     {
@@ -409,7 +409,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F966BZBG-TUR',
       quantity: 2,
       eanPrefix: '880609520003',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -420,7 +420,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F966BZKG-TUR',
       quantity: 1,
       eanPrefix: '880609520004',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[3],
     },
 
@@ -433,7 +433,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F751BLGE-TUR',
       quantity: 4,
       eanPrefix: '880609520010',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -444,7 +444,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F751BLVE-TUR',
       quantity: 3,
       eanPrefix: '880609520011',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -455,7 +455,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F751BZYE-TUR',
       quantity: 2,
       eanPrefix: '880609520012',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: todayTimes[1],
     },
     {
@@ -466,7 +466,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-F751BZKG-TUR',
       quantity: 2,
       eanPrefix: '880609520013',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayAfternoon,
     },
 
@@ -479,7 +479,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A566BLBD-TUR',
       quantity: 7,
       eanPrefix: '880609530001',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayMorning,
     },
     {
@@ -490,7 +490,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A566BZAD-TUR',
       quantity: 9,
       eanPrefix: '880609530002',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[0],
     },
     {
@@ -501,7 +501,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A566BLVE-TUR',
       quantity: 5,
       eanPrefix: '880609530003',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -512,7 +512,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A566BZAE-TUR',
       quantity: 6,
       eanPrefix: '880609530004',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[5],
     },
 
@@ -525,7 +525,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A366BZKD-TUR',
       quantity: 8,
       eanPrefix: '880609530010',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: yesterdayMorning,
     },
     {
@@ -536,7 +536,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A366BZWD-TUR',
       quantity: 6,
       eanPrefix: '880609530011',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
     {
@@ -547,7 +547,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A366BLGE-TUR',
       quantity: 4,
       eanPrefix: '880609530012',
-      updatedBy: 'Mert',
+      updatedBy: 'Sefa',
       updatedAt: todayTimes[2],
     },
     {
@@ -558,7 +558,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       skuCode: 'SM-A366BZKE-TUR',
       quantity: 5,
       eanPrefix: '880609530013',
-      updatedBy: 'Selin',
+      updatedBy: 'Gül',
       updatedAt: yesterdayAfternoon,
     },
   ];
@@ -615,7 +615,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       newQty: 1,
       barcodeUsed: s26UltraViolet512.barcodes[0],
       imeiNote: '354812091234567',
-      staffName: 'Selin',
+      staffName: 'Gül',
       note: 'Kasko + 45W adaptör ile satıldı',
       createdAt: todayTimes[6],
     },
@@ -631,7 +631,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 7,
       newQty: 6,
       barcodeUsed: a56Graphite256.barcodes[0],
-      staffName: 'Mert',
+      staffName: 'Sefa',
       createdAt: todayTimes[5],
     },
     {
@@ -647,7 +647,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       newQty: 0,
       barcodeUsed: s26UltraBlue512.barcodes[0],
       imeiNote: '354812096543210',
-      staffName: 'Mert',
+      staffName: 'Sefa',
       note: 'Son adet satıldı — depodan talep açılacak',
       createdAt: todayTimes[4],
     },
@@ -663,7 +663,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 10,
       newQty: 11,
       barcodeUsed: s26Black256.barcodes[0],
-      staffName: 'Selin',
+      staffName: 'Gül',
       note: 'Müşteri açılmamış kutu renk değişimi iadesi',
       createdAt: todayTimes[3],
     },
@@ -679,7 +679,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 12,
       newQty: 11,
       barcodeUsed: s26Blue256.barcodes[0],
-      staffName: 'Mert',
+      staffName: 'Sefa',
       createdAt: todayTimes[2],
     },
     {
@@ -694,7 +694,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 8,
       newQty: 12,
       barcodeUsed: s26UltraBlack512.barcodes[0],
-      staffName: 'Mert',
+      staffName: 'Sefa',
       note: 'Sabah merkez depo sevkiyatı',
       createdAt: todayTimes[1],
     },
@@ -710,7 +710,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 2,
       newQty: 5,
       barcodeUsed: s26FeMint256.barcodes[0],
-      staffName: 'Selin',
+      staffName: 'Gül',
       note: 'Sabah stand tamamlama',
       createdAt: todayTimes[0],
     },
@@ -728,7 +728,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 3,
       newQty: 2,
       barcodeUsed: zFlipYellow256.barcodes[0],
-      staffName: 'Selin',
+      staffName: 'Gül',
       createdAt: makeYesterdayIso(18, 45),
     },
     {
@@ -743,7 +743,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 4,
       newQty: 3,
       barcodeUsed: zFoldBlack256.barcodes[0],
-      staffName: 'Mert',
+      staffName: 'Sefa',
       createdAt: makeYesterdayIso(15, 20),
     },
     {
@@ -758,7 +758,7 @@ export function createSeedData(storeCode: string = DEFAULT_STORE_CODE): {
       prevQty: 3,
       newQty: 2,
       barcodeUsed: s26PlusBlack256.barcodes[0],
-      staffName: 'Selin',
+      staffName: 'Gül',
       createdAt: makeYesterdayIso(12, 10),
     },
   ];

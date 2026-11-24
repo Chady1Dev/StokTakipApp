@@ -18,7 +18,7 @@ export interface SettingsViewProps {
   onOpenCloudSync: () => void;
 }
 
-const PRESET_STAFF = ['Mert', 'Selin'];
+const PRESET_STAFF = ['Sefa', 'Gül'];
 
 export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
   const {

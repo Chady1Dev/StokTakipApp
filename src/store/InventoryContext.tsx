@@ -154,9 +154,9 @@ function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovem
 function loadInitialStaff(): string {
   try {
     const stored = localStorage.getItem(STORAGE_KEYS.staff);
-    return stored && stored.trim() ? stored.trim() : 'Mert';
+    return stored && stored.trim() ? stored.trim() : 'Sefa';
   } catch {
-    return 'Mert';
+    return 'Sefa';
   }
 }
 
@@ -1078,7 +1078,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   );
 
   const setStaffName = useCallback((name: string) => {
-    const clean = name.trim() || 'Mert';
+    const clean = name.trim() || 'Sefa';
     setStaffNameState(clean);
     try {
       localStorage.setItem(STORAGE_KEYS.staff, clean);
