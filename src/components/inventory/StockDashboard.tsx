@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
-import { PackageX, Plus, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Minus, PackageX, Plus, Search, X } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { normalizeTurkish } from '../../utils/colors';
+import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
 import { ModelCard } from './ModelCard';
 
 export interface StockDashboardProps {
@@ -49,9 +50,60 @@ export function StockDashboard({
   onOpenAddVariant,
   onOpenBindScanner,
 }: StockDashboardProps) {
-  const { variants, movements } = useInventory();
+  const { variants, movements, adjustStock, soundEnabled } = useInventory();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterChip>('Tümü');
+  const [pendingAdjust, setPendingAdjust] = useState<{
+    variant: StockVariant;
+    delta: -1 | 1;
+  } | null>(null);
+  const [isConfirmingAdjust, setIsConfirmingAdjust] = useState(false);
+
+  const livePendingVariant = useMemo(() => {
+    if (!pendingAdjust) {
+      return null;
+    }
+    return variants.find((v) => v.id === pendingAdjust.variant.id) ?? pendingAdjust.variant;
+  }, [pendingAdjust, variants]);
+
+  useEffect(() => {
+    if (!pendingAdjust) {
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isConfirmingAdjust) {
+        setPendingAdjust(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pendingAdjust, isConfirmingAdjust]);
+
+  const handleConfirmAdjust = async () => {
+    if (!pendingAdjust || !livePendingVariant || isConfirmingAdjust) {
+      return;
+    }
+    if (pendingAdjust.delta < 0 && livePendingVariant.quantity === 0) {
+      setPendingAdjust(null);
+      return;
+    }
+
+    setIsConfirmingAdjust(true);
+    try {
+      if (soundEnabled) {
+        playScanBeep('success');
+      }
+      vibrateFeedback('short');
+      await adjustStock(
+        livePendingVariant.id,
+        pendingAdjust.delta,
+        pendingAdjust.delta < 0 ? 'sale' : 'restock'
+      );
+      setPendingAdjust(null);
+    } finally {
+      setIsConfirmingAdjust(false);
+    }
+  };
 
   const kpis = useMemo(() => {
     const now = new Date();
@@ -288,6 +340,7 @@ export function StockDashboard({
               variants={group.items}
               onSelectVariant={onSelectVariant}
               onOpenBindScanner={onOpenBindScanner}
+              onRequestAdjust={(variant, delta) => setPendingAdjust({ variant, delta })}
             />
           ))}
         </div>
@@ -309,6 +362,121 @@ export function StockDashboard({
           >
             Filtreleri Temizle
           </button>
+        </div>
+      )}
+
+      {/* Stok +/- Onay Diyaloğu (Yalnızca Stok Ekranı İçin) */}
+      {pendingAdjust && livePendingVariant && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={pendingAdjust.delta < 0 ? 'Stok azaltma onayı' : 'Stok arttırma onayı'}
+          onClick={() => {
+            if (!isConfirmingAdjust) {
+              setPendingAdjust(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 animate-sheet-up"
+          >
+            {/* Üst Uyarı Rozeti */}
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${
+                  pendingAdjust.delta < 0
+                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                    : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                }`}
+              >
+                {pendingAdjust.delta < 0 ? (
+                  <Minus className="w-3.5 h-3.5" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {pendingAdjust.delta < 0 ? 'Stok azaltılacaktır' : 'Stok arttırılacaktır'}
+                </span>
+              </span>
+
+              <button
+                type="button"
+                disabled={isConfirmingAdjust}
+                onClick={() => setPendingAdjust(null)}
+                aria-label="Kapat"
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-500 dark:text-slate-400 flex items-center justify-center active:scale-95 transition-transform"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Model + Renk Kartı (Karıştırmayı Önlemek İçin Belirgin) */}
+            <div className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200/80 dark:border-slate-700/80 p-4">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {livePendingVariant.series}
+              </p>
+              <h3 className="mt-0.5 text-lg font-extrabold text-slate-900 dark:text-slate-50 leading-snug">
+                {livePendingVariant.model}
+              </h3>
+
+              <div className="mt-2.5 flex items-center gap-2.5">
+                <span
+                  className="w-8 h-8 rounded-full shrink-0 ring-2 ring-black/15 dark:ring-white/25 shadow-inner"
+                  style={{ backgroundColor: livePendingVariant.colorHex }}
+                />
+                <p className="text-sm font-extrabold text-slate-800 dark:text-slate-100 leading-snug">
+                  {livePendingVariant.storage} - {livePendingVariant.colorName}{' '}
+                  {pendingAdjust.delta < 0 ? 'Stok Düşülsün mü?' : 'Stok Arttırılsın mı?'}
+                </p>
+              </div>
+
+              <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between text-xs font-bold">
+                <span className="text-slate-500 dark:text-slate-400">Stok Değişimi</span>
+                <span className="inline-flex items-center gap-2 tabular-nums">
+                  <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#131A2A] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                    {livePendingVariant.quantity} adet
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                  <span
+                    className={`px-2.5 py-1 rounded-lg font-extrabold ${
+                      pendingAdjust.delta < 0
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                    }`}
+                  >
+                    {Math.max(0, livePendingVariant.quantity + pendingAdjust.delta)} adet
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            {/* Onay / Vazgeç Butonları */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isConfirmingAdjust}
+                onClick={() => setPendingAdjust(null)}
+                className="min-h-[46px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-sm font-extrabold active:scale-[0.98] transition-transform"
+              >
+                Vazgeç
+              </button>
+
+              <button
+                type="button"
+                disabled={isConfirmingAdjust}
+                onClick={() => void handleConfirmAdjust()}
+                className={`min-h-[46px] px-4 rounded-2xl text-white text-sm font-extrabold shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50 ${
+                  pendingAdjust.delta < 0
+                    ? 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600'
+                    : 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600'
+                }`}
+              >
+                {pendingAdjust.delta < 0 ? 'Stok Düş (-1)' : 'Stok Arttır (+1)'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

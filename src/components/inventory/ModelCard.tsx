@@ -1,8 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Barcode, Minus, Plus } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
-import { useInventory } from '../../store/InventoryContext';
-import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
 
 export interface ModelCardProps {
   model: string;
@@ -10,6 +8,7 @@ export interface ModelCardProps {
   variants: StockVariant[];
   onSelectVariant: (variant: StockVariant) => void;
   onOpenBindScanner: (variant: StockVariant) => void;
+  onRequestAdjust: (variant: StockVariant, delta: -1 | 1) => void;
 }
 
 function parseStorageToGb(storage: string): number {
@@ -34,8 +33,8 @@ export function ModelCard({
   variants,
   onSelectVariant,
   onOpenBindScanner,
+  onRequestAdjust,
 }: ModelCardProps) {
-  const { adjustStock, soundEnabled } = useInventory();
   const [selectedStorage, setSelectedStorage] = useState<string>('Tümü');
 
   const storageTabs = useMemo(() => {
@@ -76,15 +75,11 @@ export function ModelCard({
   const hasOutOfStock = variants.some((v) => v.quantity === 0);
   const hasLowStock = variants.some((v) => v.quantity > 0 && v.quantity <= v.minStock);
 
-  const handleAdjust = async (variant: StockVariant, delta: number) => {
+  const handleAdjustClick = (variant: StockVariant, delta: -1 | 1) => {
     if (delta < 0 && variant.quantity === 0) {
       return;
     }
-    if (soundEnabled) {
-      playScanBeep('success');
-    }
-    vibrateFeedback('short');
-    await adjustStock(variant.id, delta, delta < 0 ? 'sale' : 'restock');
+    onRequestAdjust(variant, delta);
   };
 
   return (
@@ -223,7 +218,7 @@ export function ModelCard({
                 <button
                   type="button"
                   disabled={isZero}
-                  onClick={() => void handleAdjust(variant, -1)}
+                  onClick={() => handleAdjustClick(variant, -1)}
                   aria-label={`${variant.model} ${variant.storage} ${variant.colorName} satış`}
                   className="min-w-[42px] min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1B2438] text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center active:scale-95 transition-transform disabled:opacity-35 disabled:pointer-events-none"
                 >
@@ -232,7 +227,7 @@ export function ModelCard({
 
                 <button
                   type="button"
-                  onClick={() => void handleAdjust(variant, 1)}
+                  onClick={() => handleAdjustClick(variant, 1)}
                   aria-label={`${variant.model} ${variant.storage} ${variant.colorName} stok ekle`}
                   className="min-w-[42px] min-h-[42px] rounded-xl bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 border border-[#1428A0]/15 dark:border-blue-500/30 flex items-center justify-center active:scale-95 transition-transform"
                 >

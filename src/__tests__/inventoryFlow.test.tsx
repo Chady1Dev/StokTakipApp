@@ -35,10 +35,28 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     const minusBtn = screen.getByRole('button', {
       name: /Galaxy S26 Ultra 512 GB Siyah satış/i,
     });
+    const plusBtn = screen.getByRole('button', {
+      name: /Galaxy S26 Ultra 512 GB Siyah stok ekle/i,
+    });
     const rowActions = minusBtn.parentElement!;
     expect(within(rowActions).getByText('12')).toBeInTheDocument();
 
+    // Yanlışlıkla basmaya karşı onay diyaloğu açılır; Vazgeç deyince stok değişmez
     fireEvent.click(minusBtn);
+    const cancelDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    expect(within(cancelDialog).getByText('Stok azaltılacaktır')).toBeInTheDocument();
+    expect(within(cancelDialog).getByText('Galaxy S26 Ultra')).toBeInTheDocument();
+    expect(
+      within(cancelDialog).getByText('512 GB - Siyah Stok Düşülsün mü?')
+    ).toBeInTheDocument();
+    fireEvent.click(within(cancelDialog).getByRole('button', { name: 'Vazgeç' }));
+    expect(screen.queryByRole('dialog', { name: 'Stok azaltma onayı' })).not.toBeInTheDocument();
+    expect(within(rowActions).getByText('12')).toBeInTheDocument();
+
+    // Onay verildiğinde stok düşer ve Geri Al toast'ı görünür
+    fireEvent.click(minusBtn);
+    const confirmDecDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(confirmDecDialog).getByRole('button', { name: /Stok Düş \(-1\)/i }));
 
     await waitFor(() => {
       expect(within(rowActions).getByText('11')).toBeInTheDocument();
@@ -53,6 +71,19 @@ describe('Inventory & Barcode Scanner integration flows', () => {
       expect(within(rowActions).getByText('12')).toBeInTheDocument();
     });
     expect(screen.queryByRole('button', { name: /Geri Al/i })).not.toBeInTheDocument();
+
+    // + butonu da onay ister ("Stok arttırılacaktır")
+    fireEvent.click(plusBtn);
+    const confirmIncDialog = screen.getByRole('dialog', { name: 'Stok arttırma onayı' });
+    expect(within(confirmIncDialog).getByText('Stok arttırılacaktır')).toBeInTheDocument();
+    expect(
+      within(confirmIncDialog).getByText('512 GB - Siyah Stok Arttırılsın mı?')
+    ).toBeInTheDocument();
+    fireEvent.click(within(confirmIncDialog).getByRole('button', { name: /Stok Arttır \(\+1\)/i }));
+
+    await waitFor(() => {
+      expect(within(rowActions).getByText('13')).toBeInTheDocument();
+    });
   });
 
   it('filters inventory using Kritik and Tükendi chips', () => {
