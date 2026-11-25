@@ -9,6 +9,12 @@ export function inferSeriesFromModel(model: string): SeriesName {
   if (/z\s*(fold|flip)/i.test(clean)) {
     return 'Z Serisi';
   }
+  if (/(?:galaxy\s*)?note/i.test(clean)) {
+    return 'Note Serisi';
+  }
+  if (/(?:galaxy\s*)?m\s*\d+/i.test(clean)) {
+    return 'M Serisi';
+  }
   if (/(?:galaxy\s*)?a\s*\d+/i.test(clean)) {
     return 'A Serisi';
   }

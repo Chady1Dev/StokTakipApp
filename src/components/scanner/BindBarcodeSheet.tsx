@@ -22,6 +22,11 @@ import {
   normalizeTurkish,
   resolveColorHex,
 } from '../../utils/colors';
+import {
+  CATALOG_SERIES,
+  SAMSUNG_MODEL_CATALOG,
+  getCatalogModelRank,
+} from '../../data/samsungCatalog';
 
 export interface BindBarcodeSheetProps {
   barcode: string;
@@ -34,36 +39,7 @@ export interface BindBarcodeSheetProps {
   onClose: () => void;
 }
 
-const SERIES_OPTIONS: SeriesName[] = ['S Serisi', 'Z Serisi', 'A Serisi', 'Diğer'];
-
-const MODEL_SUGGESTIONS: Array<{ label: string; series: SeriesName }> = [
-  { label: 'Galaxy S26', series: 'S Serisi' },
-  { label: 'Galaxy S26+', series: 'S Serisi' },
-  { label: 'Galaxy S26 Ultra', series: 'S Serisi' },
-  { label: 'Galaxy S26 FE', series: 'S Serisi' },
-  { label: 'Galaxy Z Fold7', series: 'Z Serisi' },
-  { label: 'Galaxy Z Flip7', series: 'Z Serisi' },
-  { label: 'Galaxy A56 5G', series: 'A Serisi' },
-];
-
 const STORAGE_OPTIONS = ['128 GB', '256 GB', '512 GB', '1 TB'] as const;
-
-const MODEL_PRIORITY: string[] = [
-  'Galaxy S26 Ultra',
-  'Galaxy S26+',
-  'Galaxy S26',
-  'Galaxy S26 FE',
-  'Galaxy Z Fold7',
-  'Galaxy Z Flip7',
-  'Galaxy A56 5G',
-  'Galaxy A36 5G',
-];
-
-function getModelRank(model: string): number {
-  const norm = normalizeTurkish(model);
-  const idx = MODEL_PRIORITY.findIndex((m) => normalizeTurkish(m) === norm);
-  return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
-}
 
 function parseStorageToGb(storage: string): number {
   const match = storage.match(/(\d+)\s*(tb|gb)/i);
@@ -204,8 +180,8 @@ export function BindBarcodeSheet({
       .sort((a, b) => {
         if (a.containsPreselected && !b.containsPreselected) return -1;
         if (!a.containsPreselected && b.containsPreselected) return 1;
-        const rankA = getModelRank(a.model);
-        const rankB = getModelRank(b.model);
+        const rankA = getCatalogModelRank(a.model);
+        const rankB = getCatalogModelRank(b.model);
         if (rankA !== rankB) {
           return rankA - rankB;
         }
@@ -528,15 +504,15 @@ export function BindBarcodeSheet({
                 <p className="mb-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
                   Seri
                 </p>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {SERIES_OPTIONS.map((item) => {
+                <div className="flex flex-wrap gap-1.5">
+                  {CATALOG_SERIES.map((item) => {
                     const active = series === item;
                     return (
                       <button
                         key={item}
                         type="button"
                         onClick={() => setSeries(item)}
-                        className={`min-h-[38px] rounded-xl px-2 text-xs font-bold transition active:scale-95 ${
+                        className={`min-h-[36px] rounded-full px-3 text-xs font-bold transition active:scale-95 ${
                           active
                             ? 'bg-[#1428A0] text-white shadow-sm dark:bg-blue-600'
                             : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1B2438] dark:text-slate-200'
@@ -551,41 +527,66 @@ export function BindBarcodeSheet({
 
               {/* Model Önerileri + Serbest Giriş */}
               <div>
-                <label
-                  htmlFor="new-variant-model"
-                  className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300"
-                >
-                  Model
-                </label>
-                <div className="mb-2 flex flex-wrap gap-1.5">
-                  {MODEL_SUGGESTIONS.map((suggestion) => {
-                    const active =
-                      normalizeTurkish(model) === normalizeTurkish(suggestion.label);
-                    return (
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="new-variant-model"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300"
+                  >
+                    Model
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {(SAMSUNG_MODEL_CATALOG[series] ?? []).length} hazır model
+                    </span>
+                    {model && (
                       <button
-                        key={suggestion.label}
                         type="button"
-                        onClick={() => {
-                          setModel(suggestion.label);
-                          setSeries(suggestion.series);
-                        }}
-                        className={`rounded-full px-3 py-1.5 text-[11px] font-bold transition active:scale-95 ${
-                          active
-                            ? 'bg-[#1428A0] text-white dark:bg-blue-600'
-                            : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1B2438] dark:text-slate-200'
-                        }`}
+                        onClick={() => setModel('')}
+                        className="text-[11px] font-bold text-[#1428A0] dark:text-blue-400"
                       >
-                        {suggestion.label}
+                        Temizle / Ara
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
+                {(SAMSUNG_MODEL_CATALOG[series] ?? []).length > 0 && (
+                  <div className="mb-2 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                    {(() => {
+                      const list = SAMSUNG_MODEL_CATALOG[series] ?? [];
+                      const q = normalizeTurkish(model);
+                      const filtered =
+                        !q || list.some((m) => normalizeTurkish(m) === q)
+                          ? list
+                          : list.filter((m) => normalizeTurkish(m).includes(q));
+                      const display = filtered.length > 0 ? filtered : list;
+
+                      return display.map((suggestion) => {
+                        const active =
+                          normalizeTurkish(model) === normalizeTurkish(suggestion);
+                        return (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => setModel(suggestion)}
+                            className={`rounded-full px-3 py-1.5 text-[11px] font-bold transition active:scale-95 ${
+                              active
+                                ? 'bg-[#1428A0] text-white dark:bg-blue-600'
+                                : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1B2438] dark:text-slate-200'
+                            }`}
+                          >
+                            {suggestion}
+                          </button>
+                        );
+                      });
+                    })()}
+                  </div>
+                )}
                 <input
                   id="new-variant-model"
                   type="text"
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder="Model adı yazın (ör. Galaxy S26 Ultra)"
+                  placeholder="Model ara veya yazın (ör. Galaxy S26 Ultra)"
                   className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1428A0] focus:outline-none focus:ring-2 focus:ring-[#1428A0]/20 dark:border-slate-700 dark:bg-[#1B2438] dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>

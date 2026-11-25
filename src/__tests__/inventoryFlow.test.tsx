@@ -281,4 +281,56 @@ describe('Inventory & Barcode Scanner integration flows', () => {
       'Galaxy S26 FE 256 GB Su Yeşili satış',
     ]);
   });
+
+  it('supports 5-series filters, 62-model catalog selection in AddVariantSheet, and deleting an entire model', async () => {
+    render(<App />);
+
+    // 5 Seri filtre butonları görünür olmalı
+    expect(screen.getByRole('button', { name: 'S Serisi' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'A Serisi' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Z Serisi' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Note Serisi' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'M Serisi' })).toBeInTheDocument();
+
+    // "+ Ekle" ile Note Serisi kataloğundan Galaxy Note 20 Ultra ekle
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+
+    fireEvent.click(within(addDialog).getByRole('button', { name: 'Note Serisi' }));
+    const noteUltraChip = within(addDialog).getByRole('button', {
+      name: 'Galaxy Note 20 Ultra',
+    });
+    fireEvent.click(noteUltraChip);
+    fireEvent.click(
+      within(addDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+    });
+
+    // Note Serisi filtresiyle Galaxy Note 20 Ultra görünür olmalı
+    fireEvent.click(screen.getByRole('button', { name: 'Note Serisi' }));
+    expect(screen.getByRole('heading', { name: 'Galaxy Note 20 Ultra' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
+
+    // Tümü'ne dön ve Galaxy S26 FE modelini komple sil (önce Vazgeç, sonra Onayla)
+    fireEvent.click(screen.getByRole('button', { name: 'Tümü' }));
+    const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
+    fireEvent.click(feHeader);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 FE modelini sil' }));
+    const deleteModal = await screen.findByRole('dialog', { name: 'Model silme onayı' });
+    expect(within(deleteModal).getByText('Galaxy S26 FE')).toBeInTheDocument();
+    fireEvent.click(within(deleteModal).getByRole('button', { name: 'Vazgeç' }));
+    expect(screen.getByRole('heading', { name: 'Galaxy S26 FE' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 FE modelini sil' }));
+    const confirmDeleteModal = await screen.findByRole('dialog', { name: 'Model silme onayı' });
+    fireEvent.click(within(confirmDeleteModal).getByRole('button', { name: /Evet, Modeli Sil/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
+    });
+  });
 });

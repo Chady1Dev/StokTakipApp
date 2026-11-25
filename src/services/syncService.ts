@@ -60,7 +60,14 @@ export interface StoreRealtimeCallbacks {
   onStatusChange: (state: SyncStatus['state'], errorMessage?: string) => void;
 }
 
-const VALID_SERIES: SeriesName[] = ['S Serisi', 'Z Serisi', 'A Serisi', 'Diğer'];
+const VALID_SERIES: SeriesName[] = [
+  'S Serisi',
+  'A Serisi',
+  'Z Serisi',
+  'Note Serisi',
+  'M Serisi',
+  'Diğer',
+];
 
 function normalizeSeries(value: string): SeriesName {
   return VALID_SERIES.includes(value as SeriesName) ? (value as SeriesName) : 'Diğer';
@@ -356,6 +363,20 @@ export async function deleteVariantCloud(config: CloudConfig, id: string): Promi
 
   if (error) {
     throw new Error(`Varyant silinemedi: ${error.message}`);
+  }
+}
+
+export async function deleteModelCloud(config: CloudConfig, model: string): Promise<void> {
+  const client = getSupabaseClient(config);
+
+  const { error } = await client
+    .from('stock_variants')
+    .delete()
+    .eq('store_code', config.storeCode)
+    .eq('model', model);
+
+  if (error) {
+    throw new Error(`Model silinemedi: ${error.message}`);
   }
 }
 

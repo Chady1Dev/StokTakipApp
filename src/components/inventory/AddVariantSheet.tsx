@@ -1,24 +1,16 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import type { SeriesName } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
-import { SAMSUNG_COLOR_PRESETS, resolveColorHex } from '../../utils/colors';
+import { SAMSUNG_COLOR_PRESETS, normalizeTurkish, resolveColorHex } from '../../utils/colors';
 import { inferSeriesFromModel } from '../../utils/noteParser';
+import { CATALOG_SERIES, SAMSUNG_MODEL_CATALOG } from '../../data/samsungCatalog';
 
 export interface AddVariantSheetProps {
   isOpen: boolean;
   onClose: () => void;
   initialBarcode?: string;
 }
-
-const SERIES_OPTIONS: SeriesName[] = ['S Serisi', 'Z Serisi', 'A Serisi', 'Diğer'];
-
-const MODEL_QUICK_PICKS: Record<SeriesName, string[]> = {
-  'S Serisi': ['Galaxy S26 Ultra', 'Galaxy S26+', 'Galaxy S26', 'Galaxy S26 FE'],
-  'Z Serisi': ['Galaxy Z Fold7', 'Galaxy Z Flip7'],
-  'A Serisi': ['Galaxy A56 5G', 'Galaxy A36 5G'],
-  Diğer: ['Galaxy M56 5G'],
-};
 
 const STORAGE_OPTIONS = ['128 GB', '256 GB', '512 GB', '1 TB'];
 
@@ -64,15 +56,28 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
+  const catalogModelsForSeries = SAMSUNG_MODEL_CATALOG[series] ?? [];
+
+  const visibleCatalogModels = useMemo(() => {
+    const query = normalizeTurkish(model);
+    if (!query || catalogModelsForSeries.some((m) => normalizeTurkish(m) === query)) {
+      return catalogModelsForSeries;
+    }
+    const filtered = catalogModelsForSeries.filter((m) => normalizeTurkish(m).includes(query));
+    return filtered.length > 0 ? filtered : catalogModelsForSeries;
+  }, [catalogModelsForSeries, model]);
+
   if (!isOpen) {
     return null;
   }
 
   const handleSelectSeries = (nextSeries: SeriesName) => {
     setSeries(nextSeries);
-    const picks = MODEL_QUICK_PICKS[nextSeries];
-    if (picks.length > 0) {
+    const picks = SAMSUNG_MODEL_CATALOG[nextSeries];
+    if (picks && picks.length > 0) {
       setModel(picks[0]);
+    } else {
+      setModel('');
     }
   };
 
@@ -157,12 +162,12 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
               Seri
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {SERIES_OPTIONS.map((opt) => (
+              {CATALOG_SERIES.map((opt) => (
                 <button
                   key={opt}
                   type="button"
                   onClick={() => handleSelectSeries(opt)}
-                  className={`min-h-[42px] px-3.5 rounded-full text-xs font-bold transition-colors ${
+                  className={`min-h-[38px] px-3 rounded-full text-xs font-bold transition-colors ${
                     series === opt
                       ? 'bg-[#1428A0] dark:bg-[#2962FF] text-white'
                       : 'bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-300'
@@ -176,30 +181,43 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
 
           {/* Model Seçimi / Özel */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-              Model
-            </label>
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {MODEL_QUICK_PICKS[series].map((pick) => (
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                Model ({catalogModelsForSeries.length} hazır model)
+              </label>
+              {model && (
                 <button
-                  key={pick}
                   type="button"
-                  onClick={() => setModel(pick)}
-                  className={`min-h-[42px] px-3 rounded-xl text-xs font-bold transition-colors ${
-                    model === pick
-                      ? 'bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 ring-1 ring-[#1428A0]/30 dark:ring-blue-400/40'
-                      : 'bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300'
-                  }`}
+                  onClick={() => setModel('')}
+                  className="text-[11px] font-bold text-[#1428A0] dark:text-blue-400"
                 >
-                  {pick}
+                  Temizle / Ara
                 </button>
-              ))}
+              )}
             </div>
+            {visibleCatalogModels.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-2 max-h-36 overflow-y-auto pr-1">
+                {visibleCatalogModels.map((pick) => (
+                  <button
+                    key={pick}
+                    type="button"
+                    onClick={() => setModel(pick)}
+                    className={`min-h-[36px] px-3 rounded-xl text-xs font-bold transition-colors ${
+                      model === pick
+                        ? 'bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 ring-1 ring-[#1428A0]/30 dark:ring-blue-400/40'
+                        : 'bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {pick}
+                  </button>
+                ))}
+              </div>
+            )}
             <input
               type="text"
               value={model}
               onChange={(e) => handleModelChange(e.target.value)}
-              placeholder="Örn: Galaxy S26 Ultra"
+              placeholder="Model ara veya yeni model adı yazın..."
               className="w-full min-h-[42px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold"
             />
           </div>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Barcode, ChevronDown, Minus, Plus } from 'lucide-react';
+import { Barcode, ChevronDown, Minus, Plus, Trash2 } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
 
 export interface ModelCardProps {
@@ -10,6 +10,7 @@ export interface ModelCardProps {
   onSelectVariant: (variant: StockVariant) => void;
   onOpenBindScanner: (variant: StockVariant) => void;
   onRequestAdjust: (variant: StockVariant, delta: -1 | 1) => void;
+  onRequestDeleteModel: (model: string, variantCount: number, totalUnits: number) => void;
 }
 
 function parseStorageToGb(storage: string): number {
@@ -23,8 +24,10 @@ function parseStorageToGb(storage: string): number {
 
 const SERIES_BADGE_CLASSES: Record<SeriesName, string> = {
   'S Serisi': 'bg-[#E8ECFA] text-[#1428A0] dark:bg-blue-500/20 dark:text-blue-300',
-  'Z Serisi': 'bg-violet-100 text-violet-800 dark:bg-violet-500/20 dark:text-violet-300',
   'A Serisi': 'bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-300',
+  'Z Serisi': 'bg-violet-100 text-violet-800 dark:bg-violet-500/20 dark:text-violet-300',
+  'Note Serisi': 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300',
+  'M Serisi': 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300',
   Diğer: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
 };
 
@@ -36,6 +39,7 @@ export function ModelCard({
   onSelectVariant,
   onOpenBindScanner,
   onRequestAdjust,
+  onRequestDeleteModel,
 }: ModelCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [selectedStorage, setSelectedStorage] = useState<string>('Tümü');
@@ -317,6 +321,19 @@ export function ModelCard({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Modeli Sil Alt Çubuğu */}
+          <div className="px-3 pb-3 pt-0.5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => onRequestDeleteModel(model, variants.length, totalUnits)}
+              aria-label={`${model} modelini sil`}
+              className="min-h-[38px] px-3 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Modeli Sil</span>
+            </button>
           </div>
         </div>
       )}

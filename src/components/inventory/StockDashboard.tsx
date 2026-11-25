@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Minus, PackageX, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Minus, PackageX, Plus, Search, Trash2, X } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { normalizeTurkish } from '../../utils/colors';
 import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
+import { getCatalogModelRank } from '../../data/samsungCatalog';
 import { ModelCard } from './ModelCard';
 
 export interface StockDashboardProps {
@@ -15,27 +16,12 @@ export interface StockDashboardProps {
 type FilterChip =
   | 'Tümü'
   | 'S Serisi'
-  | 'Z Serisi'
   | 'A Serisi'
+  | 'Z Serisi'
+  | 'Note Serisi'
+  | 'M Serisi'
   | 'Kritik'
   | 'Tükendi';
-
-const MODEL_PRIORITY: string[] = [
-  'Galaxy S26 Ultra',
-  'Galaxy S26+',
-  'Galaxy S26',
-  'Galaxy S26 FE',
-  'Galaxy Z Fold7',
-  'Galaxy Z Flip7',
-  'Galaxy A56 5G',
-  'Galaxy A36 5G',
-];
-
-function getModelRank(model: string): number {
-  const norm = normalizeTurkish(model);
-  const idx = MODEL_PRIORITY.findIndex((m) => normalizeTurkish(m) === norm);
-  return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
-}
 
 function isSameCalendarDay(a: Date, b: Date): boolean {
   return (
@@ -50,7 +36,7 @@ export function StockDashboard({
   onOpenAddVariant,
   onOpenBindScanner,
 }: StockDashboardProps) {
-  const { variants, movements, adjustStock, soundEnabled } = useInventory();
+  const { variants, movements, adjustStock, deleteModel, soundEnabled } = useInventory();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterChip>('Tümü');
   const [pendingAdjust, setPendingAdjust] = useState<{
@@ -58,6 +44,12 @@ export function StockDashboard({
     delta: -1 | 1;
   } | null>(null);
   const [isConfirmingAdjust, setIsConfirmingAdjust] = useState(false);
+  const [pendingDeleteModel, setPendingDeleteModel] = useState<{
+    model: string;
+    variantCount: number;
+    totalUnits: number;
+  } | null>(null);
+  const [isDeletingModel, setIsDeletingModel] = useState(false);
 
   const livePendingVariant = useMemo(() => {
     if (!pendingAdjust) {
@@ -67,17 +59,34 @@ export function StockDashboard({
   }, [pendingAdjust, variants]);
 
   useEffect(() => {
-    if (!pendingAdjust) {
+    if (!pendingAdjust && !pendingDeleteModel) {
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isConfirmingAdjust) {
-        setPendingAdjust(null);
+      if (e.key === 'Escape') {
+        if (pendingDeleteModel && !isDeletingModel) {
+          setPendingDeleteModel(null);
+        } else if (pendingAdjust && !isConfirmingAdjust) {
+          setPendingAdjust(null);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pendingAdjust, isConfirmingAdjust]);
+  }, [pendingAdjust, isConfirmingAdjust, pendingDeleteModel, isDeletingModel]);
+
+  const handleConfirmDeleteModel = async () => {
+    if (!pendingDeleteModel || isDeletingModel) {
+      return;
+    }
+    setIsDeletingModel(true);
+    try {
+      await deleteModel(pendingDeleteModel.model);
+      setPendingDeleteModel(null);
+    } finally {
+      setIsDeletingModel(false);
+    }
+  };
 
   const handleConfirmAdjust = async () => {
     if (!pendingAdjust || !livePendingVariant || isConfirmingAdjust) {
@@ -140,10 +149,16 @@ export function StockDashboard({
       if (activeFilter === 'S Serisi' && variant.series !== 'S Serisi') {
         return false;
       }
+      if (activeFilter === 'A Serisi' && variant.series !== 'A Serisi') {
+        return false;
+      }
       if (activeFilter === 'Z Serisi' && variant.series !== 'Z Serisi') {
         return false;
       }
-      if (activeFilter === 'A Serisi' && variant.series !== 'A Serisi') {
+      if (activeFilter === 'Note Serisi' && variant.series !== 'Note Serisi') {
+        return false;
+      }
+      if (activeFilter === 'M Serisi' && variant.series !== 'M Serisi') {
         return false;
       }
       if (
@@ -191,8 +206,8 @@ export function StockDashboard({
     }
 
     return Array.from(map.values()).sort((a, b) => {
-      const rankA = getModelRank(a.model);
-      const rankB = getModelRank(b.model);
+      const rankA = getCatalogModelRank(a.model);
+      const rankB = getCatalogModelRank(b.model);
       if (rankA !== rankB) {
         return rankA - rankB;
       }
@@ -203,8 +218,10 @@ export function StockDashboard({
   const filterChips: Array<{ id: FilterChip; label: string; count?: number }> = [
     { id: 'Tümü', label: 'Tümü' },
     { id: 'S Serisi', label: 'S Serisi' },
-    { id: 'Z Serisi', label: 'Z Serisi' },
     { id: 'A Serisi', label: 'A Serisi' },
+    { id: 'Z Serisi', label: 'Z Serisi' },
+    { id: 'Note Serisi', label: 'Note Serisi' },
+    { id: 'M Serisi', label: 'M Serisi' },
     { id: 'Kritik', label: 'Kritik (≤2)', count: kpis.criticalCount },
     { id: 'Tükendi', label: 'Tükendi', count: kpis.outCount },
   ];
@@ -346,6 +363,9 @@ export function StockDashboard({
               onSelectVariant={onSelectVariant}
               onOpenBindScanner={onOpenBindScanner}
               onRequestAdjust={(variant, delta) => setPendingAdjust({ variant, delta })}
+              onRequestDeleteModel={(modelName, variantCount, totalUnits) =>
+                setPendingDeleteModel({ model: modelName, variantCount, totalUnits })
+              }
             />
           ))}
         </div>
@@ -479,6 +499,76 @@ export function StockDashboard({
                 }`}
               >
                 {pendingAdjust.delta < 0 ? 'Stok Düş (-1)' : 'Stok Arttır (+1)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tüm Modeli Silme Onay Diyaloğu */}
+      {pendingDeleteModel && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Model silme onayı"
+          onClick={() => {
+            if (!isDeletingModel) {
+              setPendingDeleteModel(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 animate-sheet-up"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Model kalıcı olarak silinecektir</span>
+              </span>
+
+              <button
+                type="button"
+                disabled={isDeletingModel}
+                onClick={() => setPendingDeleteModel(null)}
+                aria-label="Kapat"
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-500 dark:text-slate-400 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200/80 dark:border-slate-700/80 p-4">
+              <h3 className="text-lg font-extrabold text-slate-900 dark:text-slate-50">
+                {pendingDeleteModel.model}
+              </h3>
+              <p className="mt-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                Bu modele ait tüm renk ve GB kayıtları ({pendingDeleteModel.variantCount} seçenek •{' '}
+                {pendingDeleteModel.totalUnits} adet) silinsin mi?
+              </p>
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                Geçmiş satış hareketleri raporlarda korunur.
+              </p>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isDeletingModel}
+                onClick={() => setPendingDeleteModel(null)}
+                className="min-h-[46px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-sm font-extrabold"
+              >
+                Vazgeç
+              </button>
+
+              <button
+                type="button"
+                disabled={isDeletingModel}
+                onClick={() => void handleConfirmDeleteModel()}
+                className="min-h-[46px] px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 text-white text-sm font-extrabold shadow-sm disabled:opacity-50"
+              >
+                {isDeletingModel ? 'Siliniyor...' : 'Evet, Modeli Sil'}
               </button>
             </div>
           </div>
