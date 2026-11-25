@@ -212,53 +212,59 @@ begin
 end;
 $$;
 
--- 5. Row Level Security (RLS) ve 2 Kişilik Mağaza Anon Politikaları
--- Bu politikalar özel mağaza kodu (store_code) bilen 2 cihazın ek üye girişi
--- olmadan anlık senkronize çalışabilmesi için açılmıştır.
+-- 5. Row Level Security (RLS) ve Kimlik Doğrulamalı (Authenticated) Politikalar
+-- Bu politikalar yalnızca yönetici tarafından tanımlanan danışman hesaplarının
+-- (Supabase Auth authenticated oturumu ile) verilere erişmesini sağlar.
 alter table public.stock_variants enable row level security;
 alter table public.stock_movements enable row level security;
 
 drop policy if exists "store_variants_select" on public.stock_variants;
 create policy "store_variants_select"
   on public.stock_variants for select
-  to anon, authenticated
+  to authenticated
   using (true);
 
 drop policy if exists "store_variants_insert" on public.stock_variants;
 create policy "store_variants_insert"
   on public.stock_variants for insert
-  to anon, authenticated
+  to authenticated
   with check (true);
 
 drop policy if exists "store_variants_update" on public.stock_variants;
 create policy "store_variants_update"
   on public.stock_variants for update
-  to anon, authenticated
+  to authenticated
   using (true)
   with check (true);
 
 drop policy if exists "store_variants_delete" on public.stock_variants;
 create policy "store_variants_delete"
   on public.stock_variants for delete
-  to anon, authenticated
+  to authenticated
   using (true);
 
 drop policy if exists "store_movements_select" on public.stock_movements;
 create policy "store_movements_select"
   on public.stock_movements for select
-  to anon, authenticated
+  to authenticated
   using (true);
 
 drop policy if exists "store_movements_insert" on public.stock_movements;
 create policy "store_movements_insert"
   on public.stock_movements for insert
-  to anon, authenticated
+  to authenticated
   with check (true);
 
--- Append-only: stock_movements üzerinde anon/authenticated UPDATE veya DELETE politikası açılmaz.
+-- Append-only: stock_movements üzerinde UPDATE veya DELETE politikası açılmaz.
 drop policy if exists "store_movements_update" on public.stock_movements;
 drop policy if exists "store_movements_delete" on public.stock_movements;
 
+revoke all on function public.adjust_variant_stock(
+  text, uuid, integer, text, text, text, text, text
+) from public;
+revoke all on function public.adjust_variant_stock(
+  text, uuid, integer, text, text, text, text, text
+) from anon;
 grant execute on function public.adjust_variant_stock(
   text, uuid, integer, text, text, text, text, text
-) to anon, authenticated;
+) to authenticated;

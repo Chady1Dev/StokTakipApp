@@ -33,18 +33,24 @@ import {
   validateBackupPayload,
 } from '../utils/validation';
 import {
+  type CloudAuthUser,
   createLocalBroadcastSync,
   deleteVariantCloud,
   deleteVariantsByIdsCloud,
   fetchStoreSnapshot,
   formatSupabaseError,
+  getCloudSession,
   getEnvCloudDefaults,
   insertInitMovementCloud,
   isMissingTableError,
   isRetryableSyncError,
   isSecretSupabaseKey,
   replaceStoreInventoryCloud,
+  resolveStaffNameFromEmail,
   rpcAdjustStock,
+  signInCloudWithPassword,
+  signOutCloudSession,
+  subscribeToAuthChanges,
   subscribeToStore,
   updateVariantFieldsCloud,
   uploadSeedToCloud,
@@ -105,8 +111,15 @@ export interface InventoryContextValue {
   soundEnabled: boolean;
   cloudConfig: CloudConfig;
   syncStatus: SyncStatus;
+  authUser: CloudAuthUser | null;
+  authLoading: boolean;
   undoEntry: UndoEntry | null;
   dismissUndo: () => void;
+  signInWithCredentials: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  signOutCloud: () => Promise<void>;
   adjustStock: (
     variantId: string,
     delta: number,
@@ -337,6 +350,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     return Array.isArray(raw) ? raw : [];
   });
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const [authUser, setAuthUser] = useState<CloudAuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(() => initialCloudRef.current.enabled);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
     const raw = readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps);
@@ -369,6 +384,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const cloudNoticeRef = useRef<string | undefined>(undefined);
+  const addStaffMemberRef = useRef<(name: string) => void>(() => {});
 
   // DOM dark class senkronizasyonu
   useEffect(() => {
@@ -610,6 +626,61 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     realtimeHandleRef.current?.updatePresenceName(staffName);
   }, [staffName]);
 
+  // Supabase Auth oturumu kontrolü ve canlı oturum dinleyicisi
+  useEffect(() => {
+    if (
+      !cloudConfig.enabled ||
+      !cloudConfig.url ||
+      !cloudConfig.anonKey ||
+      isSecretSupabaseKey(cloudConfig.anonKey)
+    ) {
+      setAuthUser(null);
+      setAuthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setAuthLoading(true);
+
+    const applyAuthenticatedUser = (user: CloudAuthUser | null) => {
+      setAuthUser(user);
+      if (user?.email) {
+        const resolved = resolveStaffNameFromEmail(user.email, staffListRef.current);
+        addStaffMemberRef.current(resolved);
+      }
+    };
+
+    const unsubscribeAuth = subscribeToAuthChanges(cloudConfig, (user) => {
+      if (cancelled) {
+        return;
+      }
+      applyAuthenticatedUser(user);
+      setAuthLoading(false);
+    });
+
+    void (async () => {
+      try {
+        const sessionUser = await getCloudSession(cloudConfig);
+        if (!cancelled) {
+          applyAuthenticatedUser(sessionUser);
+        }
+      } catch {
+        if (!cancelled) {
+          setAuthUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubscribeAuth();
+    };
+  }, [cloudConfig]);
+
   // Supabase Realtime aboneliği + ilk snapshot + online / visibilitychange yenileme
   useEffect(() => {
     clearReconnectTimer();
@@ -622,6 +693,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         state: 'synced',
         onlinePeers: [],
         errorMessage: cloudNoticeRef.current,
+      }));
+      return;
+    }
+
+    if (authLoading || !authUser) {
+      setSyncStatus((prev) => ({
+        ...prev,
+        mode: 'cloud',
+        state: 'syncing',
+        onlinePeers: [],
       }));
       return;
     }
@@ -837,7 +918,15 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
-  }, [cloudConfig, flushPendingQueue, reconnectNonce, clearReconnectTimer, reconnectCloud]);
+  }, [
+    cloudConfig,
+    authLoading,
+    authUser?.id,
+    flushPendingQueue,
+    reconnectNonce,
+    clearReconnectTimer,
+    reconnectCloud,
+  ]);
 
   const adjustStock = useCallback(
     async (
@@ -1794,6 +1883,64 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     },
     [setStaffName]
   );
+  addStaffMemberRef.current = addStaffMember;
+
+  const signInWithCredentials = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      const cfg = cloudConfigRef.current;
+      if (!cfg.enabled || !cfg.url || !cfg.anonKey) {
+        return { ok: false, error: 'Bulut bağlantısı yapılandırılmamış.' };
+      }
+
+      const res = await signInCloudWithPassword(cfg, email, password);
+      if (!res.ok) {
+        return res;
+      }
+
+      setAuthUser(res.user);
+      if (res.user.email) {
+        const resolved = resolveStaffNameFromEmail(res.user.email, staffListRef.current);
+        addStaffMember(resolved);
+      }
+      return { ok: true };
+    },
+    [addStaffMember]
+  );
+
+  const signOutCloud = useCallback(async () => {
+    clearReconnectTimer();
+    isRealtimeSyncedRef.current = false;
+    realtimeHandleRef.current?.unsubscribe();
+    realtimeHandleRef.current = null;
+
+    const cfg = cloudConfigRef.current;
+    if (cfg.enabled) {
+      try {
+        await signOutCloudSession(cfg);
+      } catch {
+        // Ağ hatası olsa bile yerel oturum temizlenir.
+      }
+    }
+
+    try {
+      localStorage.removeItem(STORAGE_KEYS.variants);
+      localStorage.removeItem(STORAGE_KEYS.movements);
+    } catch {
+      // Yoksay.
+    }
+
+    setAuthUser(null);
+    setVariants([]);
+    setMovements([]);
+    setUndoEntry(null);
+    setSyncStatus({
+      mode: cfg.enabled ? 'cloud' : 'local',
+      state: 'synced',
+      pendingCount: pendingOpsRef.current.length,
+      onlinePeers: [],
+      errorMessage: undefined,
+    });
+  }, [clearReconnectTimer]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
@@ -2023,8 +2170,12 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     soundEnabled,
     cloudConfig,
     syncStatus,
+    authUser,
+    authLoading,
     undoEntry,
     dismissUndo,
+    signInWithCredentials,
+    signOutCloud,
     adjustStock,
     undoLastAction,
     findVariantByBarcode,

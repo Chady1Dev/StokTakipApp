@@ -13,6 +13,8 @@ import {
   isMissingTableError,
   isRetryableSyncError,
   isSecretSupabaseKey,
+  normalizeLoginEmail,
+  resolveStaffNameFromEmail,
 } from '../services/syncService';
 import { computeScanCropRect } from '../hooks/useBarcodeScanner';
 import {
@@ -256,5 +258,24 @@ describe('62-model Samsung catalog & series inference', () => {
     expect(inferSeriesFromModel('Galaxy Z Fold8 Ultra')).toBe('Z Serisi');
     expect(inferSeriesFromModel('Galaxy Note 20 Ultra')).toBe('Note Serisi');
     expect(inferSeriesFromModel('Galaxy M52 5G')).toBe('M Serisi');
+  });
+});
+
+describe('auth email & staff resolution helpers', () => {
+  it('normalizes full emails and appends @teknosa.app when only short staff name is entered', () => {
+    expect(normalizeLoginEmail('danisman1@example.com')).toBe('danisman1@example.com');
+    expect(normalizeLoginEmail('  danisman1@example.com ')).toBe('danisman1@example.com');
+    expect(normalizeLoginEmail('sefa')).toBe('danisman1@example.com');
+    expect(normalizeLoginEmail('Gül')).toBe('danisman2@example.com');
+    expect(normalizeLoginEmail('')).toBe('');
+  });
+
+  it('resolves staff display names from advisor emails cleanly', () => {
+    expect(resolveStaffNameFromEmail('danisman1@example.com', ['Sefa', 'Gül'])).toBe('Sefa');
+    expect(resolveStaffNameFromEmail('danisman2@example.com', ['Sefa', 'Gül'])).toBe('Gül');
+    expect(resolveStaffNameFromEmail('deniz@teknosa.app', ['Sefa', 'Gül', 'Deniz'])).toBe(
+      'Deniz'
+    );
+    expect(resolveStaffNameFromEmail('ali.can@teknosa.app')).toBe('Ali Can');
   });
 });

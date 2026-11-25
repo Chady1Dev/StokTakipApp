@@ -9,6 +9,12 @@ import type {
   SyncStatus,
 } from '../types/inventory';
 import { DEFAULT_STORE_CODE } from '../data/seedData';
+import { normalizeTurkish } from '../utils/colors';
+
+export interface CloudAuthUser {
+  id: string;
+  email: string;
+}
 
 interface StockVariantRow {
   id: string;
@@ -334,8 +340,9 @@ function getSupabaseClient(config: CloudConfig): SupabaseClient {
 
   const client = createClient(url, anonKey, {
     auth: {
-      persistSession: false,
-      autoRefreshToken: false,
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
     },
     realtime: {
       params: {
@@ -912,5 +919,146 @@ export function createLocalBroadcastSync(
         // Yoksay.
       }
     },
+  };
+}
+
+export function normalizeLoginEmail(raw: string): string {
+  const normalized = normalizeTurkish(raw).replace(/\s+/g, '');
+  if (!normalized) {
+    return '';
+  }
+  if (normalized.includes('@')) {
+    return normalized;
+  }
+  return `${normalized}@teknosa.app`;
+}
+
+export function resolveStaffNameFromEmail(email: string, staffList?: string[]): string {
+  const localPart = email.trim().split('@')[0] ?? '';
+  const normLocal = normalizeTurkish(localPart).replace(/[._-]+/g, ' ').trim();
+  if (!normLocal) {
+    return 'Danışman';
+  }
+  if (normLocal === 'sefa') {
+    return 'Sefa';
+  }
+  if (normLocal === 'gul') {
+    return 'Gül';
+  }
+  if (Array.isArray(staffList)) {
+    const matched = staffList.find((name) => normalizeTurkish(name) === normLocal);
+    if (matched) {
+      return matched;
+    }
+  }
+  return normLocal
+    .split(' ')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toLocaleUpperCase('tr-TR') + part.slice(1))
+    .join(' ');
+}
+
+function mapAuthErrorMessage(err: unknown): string {
+  const message =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message ?? '')
+        : '';
+
+  if (/Invalid login credentials/i.test(message)) {
+    return 'E-posta veya erişim anahtarı hatalı.';
+  }
+  if (/Email not confirmed/i.test(message)) {
+    return 'Hesap henüz onaylanmamış. Yöneticiden Supabase üzerinden kullanıcıyı onaylamasını isteyin.';
+  }
+  if (/Too many requests|rate limit/i.test(message)) {
+    return 'Çok fazla hatalı deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.';
+  }
+  if (/Failed to fetch|NetworkError|fetch/i.test(message)) {
+    return 'Sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edin.';
+  }
+  return message || 'Giriş yapılamadı. Bilgilerinizi kontrol edin.';
+}
+
+export async function getCloudSession(config: CloudConfig): Promise<CloudAuthUser | null> {
+  const client = getSupabaseClient(config);
+  const { data, error } = await client.auth.getSession();
+  if (error || !data.session?.user) {
+    return null;
+  }
+  if (data.session.access_token) {
+    void client.realtime.setAuth(data.session.access_token);
+  }
+  return {
+    id: data.session.user.id,
+    email: data.session.user.email ?? '',
+  };
+}
+
+export async function signInCloudWithPassword(
+  config: CloudConfig,
+  rawEmail: string,
+  password: string
+): Promise<{ ok: true; user: CloudAuthUser } | { ok: false; error: string }> {
+  const email = normalizeLoginEmail(rawEmail);
+  const cleanPassword = password.trim();
+  if (!email) {
+    return { ok: false, error: 'Lütfen danışman e-postasını veya adını girin.' };
+  }
+  if (!cleanPassword) {
+    return { ok: false, error: 'Lütfen erişim anahtarını girin.' };
+  }
+
+  try {
+    const client = getSupabaseClient(config);
+    const { data, error } = await client.auth.signInWithPassword({
+      email,
+      password: cleanPassword,
+    });
+    if (error || !data.user) {
+      return { ok: false, error: mapAuthErrorMessage(error) };
+    }
+    if (data.session?.access_token) {
+      void client.realtime.setAuth(data.session.access_token);
+    }
+    return {
+      ok: true,
+      user: {
+        id: data.user.id,
+        email: data.user.email ?? email,
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: mapAuthErrorMessage(err) };
+  }
+}
+
+export async function signOutCloudSession(config: CloudConfig): Promise<void> {
+  const client = getSupabaseClient(config);
+  await client.auth.signOut();
+}
+
+export function subscribeToAuthChanges(
+  config: CloudConfig,
+  onChange: (user: CloudAuthUser | null) => void
+): () => void {
+  const client = getSupabaseClient(config);
+  const { data } = client.auth.onAuthStateChange((_event, session) => {
+    if (session?.access_token) {
+      void client.realtime.setAuth(session.access_token);
+    }
+    onChange(
+      session?.user
+        ? {
+            id: session.user.id,
+            email: session.user.email ?? '',
+          }
+        : null
+    );
+  });
+
+  return () => {
+    data.subscription.unsubscribe();
   };
 }
