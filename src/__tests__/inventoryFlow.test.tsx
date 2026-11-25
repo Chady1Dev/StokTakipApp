@@ -236,6 +236,9 @@ describe('Inventory & Barcode Scanner integration flows', () => {
 
     expect(screen.getByText('Teknosa')).toBeInTheDocument();
     expect(screen.queryByText('Teknosa Stand')).not.toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Senkronizasyon durumu' })).toHaveTextContent(
+      'Hata'
+    );
 
     fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
 
@@ -314,20 +317,22 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     expect(screen.getByRole('heading', { name: 'Galaxy Note 20 Ultra' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
 
-    // Tümü'ne dön ve Galaxy S26 FE modelini komple sil (önce Vazgeç, sonra Onayla)
+    // Tümü'ne dön ve Galaxy S26 FE modelini komple kaldır (önce Vazgeç, sonra Onayla)
     fireEvent.click(screen.getByRole('button', { name: 'Tümü' }));
     const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
     fireEvent.click(feHeader);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 FE modelini sil' }));
-    const deleteModal = await screen.findByRole('dialog', { name: 'Model silme onayı' });
+    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 FE modelini kaldır' }));
+    const deleteModal = await screen.findByRole('dialog', { name: 'Model kaldırma onayı' });
     expect(within(deleteModal).getByText('Galaxy S26 FE')).toBeInTheDocument();
     fireEvent.click(within(deleteModal).getByRole('button', { name: 'Vazgeç' }));
     expect(screen.getByRole('heading', { name: 'Galaxy S26 FE' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 FE modelini sil' }));
-    const confirmDeleteModal = await screen.findByRole('dialog', { name: 'Model silme onayı' });
-    fireEvent.click(within(confirmDeleteModal).getByRole('button', { name: /Evet, Modeli Sil/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 FE modelini kaldır' }));
+    const confirmDeleteModal = await screen.findByRole('dialog', { name: 'Model kaldırma onayı' });
+    fireEvent.click(
+      within(confirmDeleteModal).getByRole('button', { name: /Evet, Modeli Kaldır/i })
+    );
 
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();

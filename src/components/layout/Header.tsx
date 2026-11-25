@@ -8,9 +8,9 @@ export interface HeaderProps {
 export function Header({ onOpenSettingsTab }: HeaderProps) {
   const { staffName, theme, syncStatus, toggleTheme } = useInventory();
 
-  const staffInitial = (staffName.trim().charAt(0) || 'M').toLocaleUpperCase('tr-TR');
-  const peerCount = syncStatus.onlinePeers.length;
-  const peerBadgeText = peerCount >= 2 ? `${peerCount} Kişi` : `${peerCount} Aktif`;
+  const staffInitial = (staffName.trim().charAt(0) || 'S').toLocaleUpperCase('tr-TR');
+  const isCloudActive = syncStatus.mode === 'cloud' && syncStatus.state === 'synced';
+  const isCloudSyncing = syncStatus.mode === 'cloud' && syncStatus.state === 'syncing';
 
   return (
     <header className="sticky top-0 z-30 pt-safe bg-[#F4F6F9]/90 dark:bg-[#0B0F1A]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
@@ -35,40 +35,25 @@ export function Header({ onOpenSettingsTab }: HeaderProps) {
           <div
             role="status"
             aria-label="Senkronizasyon durumu"
-            className="min-h-[40px] px-2 rounded-full bg-white dark:bg-[#131A2A] border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 select-none"
+            className="min-h-[40px] px-2.5 rounded-full bg-white dark:bg-[#131A2A] border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 select-none"
           >
-            {syncStatus.mode === 'cloud' ? (
-              syncStatus.state === 'synced' ? (
-                <>
-                  <span className="relative flex h-2 w-2 shrink-0">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                  </span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">Canlı</span>
-                  <span className="tabular-nums px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                    {peerBadgeText}
-                  </span>
-                </>
-              ) : syncStatus.state === 'syncing' ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 text-[#1428A0] dark:text-blue-400 animate-spin shrink-0" />
-                  <span className="text-[#1428A0] dark:text-blue-300 font-bold">Eşitleniyor</span>
-                </>
-              ) : syncStatus.state === 'offline' ? (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-                  <span className="text-amber-700 dark:text-amber-400 font-bold">Çevrimdışı</span>
-                </>
-              ) : (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
-                  <span className="text-rose-600 dark:text-rose-400 font-bold">Hata</span>
-                </>
-              )
+            {isCloudActive ? (
+              <>
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">Aktif</span>
+              </>
+            ) : isCloudSyncing ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 text-[#1428A0] dark:text-blue-400 animate-spin shrink-0" />
+                <span className="text-[#1428A0] dark:text-blue-300 font-bold">Bağlanıyor</span>
+              </>
             ) : (
               <>
-                <span className="h-2 w-2 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0" />
-                <span className="text-slate-600 dark:text-slate-300 font-semibold">Yerel</span>
+                <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
+                <span className="text-rose-600 dark:text-rose-400 font-bold">Hata</span>
               </>
             )}
           </div>
