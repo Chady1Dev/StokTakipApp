@@ -15,6 +15,8 @@ import {
   parseConnectHash,
 } from '../services/syncService';
 import { computeScanCropRect } from '../hooks/useBarcodeScanner';
+import { ALL_CATALOG_MODELS, SAMSUNG_MODEL_CATALOG } from '../data/samsungCatalog';
+import { inferSeriesFromModel } from '../utils/noteParser';
 
 describe('barcode utilities', () => {
   it('computes EAN-13 check digits and builds valid Samsung EAN-13 codes', () => {
@@ -181,5 +183,24 @@ describe('computeScanCropRect (ROI +20% padding)', () => {
     expect(fallbackCrop.sh).toBe(456);
     expect(fallbackCrop.sx).toBe(68);
     expect(fallbackCrop.sy).toBe(272);
+  });
+});
+
+describe('62-model Samsung catalog & series inference', () => {
+  it('contains all 62 canonical models across 5 series', () => {
+    expect(SAMSUNG_MODEL_CATALOG['S Serisi']).toHaveLength(20);
+    expect(SAMSUNG_MODEL_CATALOG['A Serisi']).toHaveLength(22);
+    expect(SAMSUNG_MODEL_CATALOG['Z Serisi']).toHaveLength(12);
+    expect(SAMSUNG_MODEL_CATALOG['Note Serisi']).toHaveLength(4);
+    expect(SAMSUNG_MODEL_CATALOG['M Serisi']).toHaveLength(4);
+    expect(ALL_CATALOG_MODELS).toHaveLength(62);
+  });
+
+  it('infers all 5 Samsung series from model names', () => {
+    expect(inferSeriesFromModel('Galaxy S26 Ultra')).toBe('S Serisi');
+    expect(inferSeriesFromModel('Galaxy A57 5G')).toBe('A Serisi');
+    expect(inferSeriesFromModel('Galaxy Z Fold8 Ultra')).toBe('Z Serisi');
+    expect(inferSeriesFromModel('Galaxy Note 20 Ultra')).toBe('Note Serisi');
+    expect(inferSeriesFromModel('Galaxy M52 5G')).toBe('M Serisi');
   });
 });

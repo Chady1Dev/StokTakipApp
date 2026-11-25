@@ -1,4 +1,10 @@
-export type SeriesName = 'S Serisi' | 'Z Serisi' | 'A Serisi' | 'Diğer';
+export type SeriesName =
+  | 'S Serisi'
+  | 'A Serisi'
+  | 'Z Serisi'
+  | 'Note Serisi'
+  | 'M Serisi'
+  | 'Diğer';
 
 export type MovementType = 'sale' | 'restock' | 'adjust' | 'return' | 'init';
 
@@ -64,7 +70,7 @@ export interface SyncStatus {
 
 export interface PendingOperation {
   id: string;
-  kind: 'adjust' | 'upsert' | 'delete';
+  kind: 'adjust' | 'upsert' | 'delete' | 'delete_model';
   createdAt: string;
   payload: Record<string, unknown>;
 }

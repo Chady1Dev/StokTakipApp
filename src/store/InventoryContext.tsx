@@ -23,6 +23,7 @@ import { createSeedData, DEFAULT_STORE_CODE } from '../data/seedData';
 import { normalizeTurkish } from '../utils/colors';
 import {
   createLocalBroadcastSync,
+  deleteModelCloud,
   deleteVariantCloud,
   fetchStoreSnapshot,
   formatSupabaseError,
@@ -96,6 +97,7 @@ export interface InventoryContextValue {
     patch: Partial<Omit<StockVariant, 'id' | 'storeCode'>>
   ) => Promise<void>;
   deleteVariant: (id: string) => Promise<void>;
+  deleteModel: (model: string) => Promise<void>;
   bulkImportVariants: (
     parsedItems: ParsedNoteItem[],
     mode: 'merge' | 'replace'
@@ -437,6 +439,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         } else if (op.kind === 'delete') {
           const id = op.payload.id as string;
           await deleteVariantCloud(cfg, id);
+        } else if (op.kind === 'delete_model') {
+          const model = op.payload.model as string;
+          await deleteModelCloud(cfg, model);
         }
       } catch (err) {
         remaining.push(...queue.slice(i));
@@ -1002,6 +1007,30 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     [enqueueOp, notifyLocalTabs]
   );
 
+  const deleteModel = useCallback(
+    async (model: string) => {
+      const nowIso = new Date().toISOString();
+      const targetNorm = normalizeTurkish(model);
+      setVariants((prev) => prev.filter((v) => normalizeTurkish(v.model) !== targetNorm));
+      notifyLocalTabs();
+
+      const cfg = cloudConfigRef.current;
+      if (cfg.enabled) {
+        try {
+          await deleteModelCloud(cfg, model);
+        } catch {
+          enqueueOp({
+            id: generateUuid(),
+            kind: 'delete_model',
+            createdAt: nowIso,
+            payload: { model },
+          });
+        }
+      }
+    },
+    [enqueueOp, notifyLocalTabs]
+  );
+
   const bulkImportVariants = useCallback(
     async (
       parsedItems: ParsedNoteItem[],
@@ -1366,6 +1395,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     addVariant,
     updateVariant,
     deleteVariant,
+    deleteModel,
     bulkImportVariants,
     setStaffName,
     addStaffMember,
