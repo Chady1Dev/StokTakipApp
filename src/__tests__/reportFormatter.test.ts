@@ -167,7 +167,8 @@ describe('reportFormatter', () => {
     expect(summary).toContain('• Sefa: *2 adet*');
     expect(summary).toContain('• Gül: *1 adet*');
     expect(summary).toContain('Galaxy S26 Ultra');
-    expect(summary).toContain('[IMEI: 354812091234567]');
+    expect(summary).toContain('[IMEI: ***4567]');
+    expect(summary).not.toContain('354812091234567');
     expect(summary).not.toContain('Galaxy Z Fold7');
   });
 

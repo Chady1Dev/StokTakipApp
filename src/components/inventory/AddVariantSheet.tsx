@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Minus, Plus, Search, X } from 'lucide-react';
-import type { SeriesName } from '../../types/inventory';
+import { AlertTriangle, Minus, Plus, Search, X } from 'lucide-react';
+import type { SeriesName, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { SAMSUNG_COLOR_PRESETS, normalizeTurkish, resolveColorHex } from '../../utils/colors';
 import { inferSeriesFromModel } from '../../utils/noteParser';
+import { classifyBarcode } from '../../utils/barcode';
+import { sanitizeNonNegativeInt } from '../../utils/validation';
 import { CATALOG_SERIES, SAMSUNG_MODEL_CATALOG } from '../../data/samsungCatalog';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
@@ -16,7 +18,7 @@ export interface AddVariantSheetProps {
 const STORAGE_OPTIONS = ['128 GB', '256 GB', '512 GB', '1 TB'];
 
 export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantSheetProps) {
-  const { addVariant } = useInventory();
+  const { addVariant, findVariantByKey, findVariantByBarcode, adjustStock } = useInventory();
 
   const [series, setSeries] = useState<SeriesName>('S Serisi');
   const [model, setModel] = useState('');
@@ -27,6 +29,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
   const [minStock, setMinStock] = useState(2);
   const [barcode, setBarcode] = useState('');
   const [error, setError] = useState('');
+  const [submittedDuplicate, setSubmittedDuplicate] = useState<StockVariant | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -40,9 +43,14 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
       setMinStock(2);
       setBarcode(initialBarcode?.trim() ?? '');
       setError('');
+      setSubmittedDuplicate(null);
       setSubmitting(false);
     }
   }, [isOpen, initialBarcode]);
+
+  useEffect(() => {
+    setSubmittedDuplicate(null);
+  }, [model, storage, colorName]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -68,6 +76,32 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
     return filtered.length > 0 ? filtered : catalogModelsForSeries;
   }, [catalogModelsForSeries, model]);
 
+  const liveDuplicate = useMemo(() => {
+    const cleanModel = model.trim();
+    const cleanStorage = storage.trim();
+    const cleanColor = colorName.trim();
+    if (!cleanModel || !cleanStorage || !cleanColor) {
+      return null;
+    }
+    return findVariantByKey(cleanModel, cleanStorage, cleanColor) ?? null;
+  }, [findVariantByKey, model, storage, colorName]);
+
+  const matchedDuplicate = submittedDuplicate ?? liveDuplicate;
+  const parsedQty = sanitizeNonNegativeInt(quantity, 0);
+  const addAmountToExisting = Math.max(1, parsedQty);
+
+  const cleanBarcodeInput = barcode.trim().replace(/[\s-]/g, '');
+  const barcodeOwnerConflict = useMemo(() => {
+    if (!cleanBarcodeInput) {
+      return null;
+    }
+    const classified = classifyBarcode(cleanBarcodeInput);
+    if (classified.kind === 'imei' || classified.normalized.length < 4) {
+      return null;
+    }
+    return findVariantByBarcode(classified.normalized) ?? null;
+  }, [cleanBarcodeInput, findVariantByBarcode]);
+
   if (!isOpen) {
     return null;
   }
@@ -84,6 +118,24 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
     }
   };
 
+  const handleAddToExisting = async () => {
+    if (!matchedDuplicate || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await adjustStock(matchedDuplicate.id, addAmountToExisting, 'restock', {
+        note: 'Hızlı Ekle üzerinden mevcut stoğa eklendi',
+      });
+      onClose();
+    } catch {
+      setError('Mevcut stoğa eklenirken bir sorun oluştu.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleanModel = model.trim();
@@ -95,21 +147,49 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
       return;
     }
 
+    const safeQty = sanitizeNonNegativeInt(quantity, 0);
+    const safeMinStock = sanitizeNonNegativeInt(minStock, 2);
+
+    if (cleanBarcodeInput) {
+      const classified = classifyBarcode(cleanBarcodeInput);
+      if (classified.kind === 'imei') {
+        setError(
+          classified.warning ??
+            '15 haneli IMEI numarası ürün barkodu olarak kaydedilemez.'
+        );
+        return;
+      }
+      if (classified.normalized.length < 4) {
+        setError('Geçerli bir EAN veya ürün barkodu en az 4 karakter olmalıdır.');
+        return;
+      }
+      const existingOwner = findVariantByBarcode(classified.normalized);
+      if (existingOwner) {
+        setError(
+          `Bu barkod zaten "${existingOwner.model} • ${existingOwner.storage} • ${existingOwner.colorName}" varyantına kayıtlı.`
+        );
+        return;
+      }
+    }
+
     setError('');
     setSubmitting(true);
     try {
-      const cleanBarcode = barcode.trim().replace(/[\s-]/g, '');
-      await addVariant({
+      const result = await addVariant({
         series,
         model: cleanModel,
         storage: cleanStorage,
         colorName: cleanColor,
         colorHex: resolveColorHex(cleanColor),
         skuCode: skuCode.trim() || undefined,
-        quantity: Math.max(0, quantity),
-        minStock: Math.max(0, minStock),
-        barcodes: cleanBarcode ? [cleanBarcode] : [],
+        quantity: safeQty,
+        minStock: safeMinStock,
+        barcodes: cleanBarcodeInput ? [cleanBarcodeInput] : [],
       });
+      if (result.status === 'duplicate') {
+        setSubmittedDuplicate(result.existing);
+        return;
+      }
       onClose();
     } catch {
       setError('Varyant eklenirken bir sorun oluştu.');
@@ -309,7 +389,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
                   min={0}
                   inputMode="numeric"
                   value={quantity}
-                  onChange={(e) => setQuantity(Math.max(0, Number.parseInt(e.target.value, 10) || 0))}
+                  onChange={(e) => setQuantity(sanitizeNonNegativeInt(e.target.value, 0))}
                   className="w-full min-h-[42px] rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-center text-sm font-extrabold tabular-nums"
                 />
                 <button
@@ -332,7 +412,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
                 min={0}
                 inputMode="numeric"
                 value={minStock}
-                onChange={(e) => setMinStock(Math.max(0, Number.parseInt(e.target.value, 10) || 0))}
+                onChange={(e) => setMinStock(sanitizeNonNegativeInt(e.target.value, 0))}
                 className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-center text-sm font-extrabold tabular-nums"
               />
             </div>
@@ -360,12 +440,71 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
               <input
                 type="text"
                 value={barcode}
-                onChange={(e) => setBarcode(e.target.value)}
+                onChange={(e) => {
+                  setBarcode(e.target.value);
+                  setError('');
+                }}
                 placeholder="8806095..."
                 className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-mono"
               />
             </div>
           </div>
+
+          {barcodeOwnerConflict && !error && (
+            <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 px-3.5 py-2.5 flex items-start gap-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Bu barkod zaten{' '}
+                <strong>
+                  {barcodeOwnerConflict.model} • {barcodeOwnerConflict.storage} •{' '}
+                  {barcodeOwnerConflict.colorName}
+                </strong>{' '}
+                ürününe bağlı.
+              </span>
+            </div>
+          )}
+
+          {matchedDuplicate && (
+            <div
+              role="alert"
+              className="rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 p-3.5 space-y-2.5"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 text-xs">
+                  <p className="font-extrabold text-amber-900 dark:text-amber-200">
+                    Bu varyant zaten stokta mevcut!
+                  </p>
+                  <p className="mt-0.5 text-amber-800 dark:text-amber-300 font-semibold">
+                    {matchedDuplicate.model} • {matchedDuplicate.storage} •{' '}
+                    {matchedDuplicate.colorName} — Mevcut stok:{' '}
+                    <strong className="tabular-nums">{matchedDuplicate.quantity} adet</strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleAddToExisting()}
+                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold active:scale-[0.98] transition-transform disabled:opacity-50"
+                >
+                  {submitting
+                    ? 'Ekleniyor...'
+                    : `Mevcut stoğa +${addAmountToExisting} ekle`}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={onClose}
+                  className="min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-amber-300 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs font-bold"
+                >
+                  Vazgeç
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">

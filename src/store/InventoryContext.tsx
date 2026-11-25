@@ -20,19 +20,33 @@ import type {
   UndoEntry,
 } from '../types/inventory';
 import { createSeedData, DEFAULT_STORE_CODE } from '../data/seedData';
-import { normalizeTurkish } from '../utils/colors';
+import {
+  buildVariantKey,
+  canonicalizeModelName,
+  canonicalizeStorage,
+} from '../data/samsungCatalog';
+import { canonicalizeColorName, normalizeTurkish } from '../utils/colors';
+import {
+  sanitizeNonNegativeInt,
+  sanitizeStoredMovements,
+  sanitizeStoredVariants,
+  validateBackupPayload,
+} from '../utils/validation';
 import {
   createLocalBroadcastSync,
-  deleteModelCloud,
   deleteVariantCloud,
+  deleteVariantsByIdsCloud,
   fetchStoreSnapshot,
   formatSupabaseError,
   getEnvCloudDefaults,
+  insertInitMovementCloud,
   isMissingTableError,
+  isRetryableSyncError,
   isSecretSupabaseKey,
-  parseConnectHash,
+  replaceStoreInventoryCloud,
   rpcAdjustStock,
   subscribeToStore,
+  updateVariantFieldsCloud,
   uploadSeedToCloud,
   upsertVariantCloud,
 } from '../services/syncService';
@@ -61,12 +75,26 @@ function migrateLegacyStaffName(name: string): string {
   return name.trim();
 }
 
+function getNormalizedVariantKey(model: string, storage: string, colorName: string): string {
+  return buildVariantKey(
+    canonicalizeModelName(model) || model,
+    canonicalizeStorage(storage) || storage,
+    canonicalizeColorName(colorName) || colorName
+  );
+}
+
 interface AdjustMeta {
   barcodeUsed?: string;
   imeiNote?: string;
   note?: string;
   skipUndo?: boolean;
 }
+
+export type AddVariantResult =
+  | { status: 'created'; variant: StockVariant }
+  | { status: 'duplicate'; existing: StockVariant };
+
+export type UpdateVariantResult = { ok: true } | { ok: false; error: string };
 
 export interface InventoryContextValue {
   variants: StockVariant[];
@@ -78,9 +106,7 @@ export interface InventoryContextValue {
   cloudConfig: CloudConfig;
   syncStatus: SyncStatus;
   undoEntry: UndoEntry | null;
-  pendingDeepLink: CloudConfig | null;
   dismissUndo: () => void;
-  dismissDeepLink: () => void;
   adjustStock: (
     variantId: string,
     delta: number,
@@ -89,13 +115,14 @@ export interface InventoryContextValue {
   ) => Promise<StockMovement | null>;
   undoLastAction: () => Promise<void>;
   findVariantByBarcode: (barcode: string) => StockVariant | undefined;
+  findVariantByKey: (model: string, storage: string, colorName: string) => StockVariant | undefined;
   bindBarcodeToVariant: (variantId: string, barcode: string) => Promise<void>;
   unbindBarcodeFromVariant: (variantId: string, barcode: string) => Promise<void>;
-  addVariant: (input: NewVariantInput) => Promise<StockVariant>;
+  addVariant: (input: NewVariantInput) => Promise<AddVariantResult>;
   updateVariant: (
     id: string,
     patch: Partial<Omit<StockVariant, 'id' | 'storeCode'>>
-  ) => Promise<void>;
+  ) => Promise<UpdateVariantResult>;
   deleteVariant: (id: string) => Promise<void>;
   deleteModel: (model: string) => Promise<void>;
   bulkImportVariants: (
@@ -111,15 +138,25 @@ export interface InventoryContextValue {
   pushLocalToCloud: () => Promise<{ ok: boolean; error?: string }>;
   flushPendingQueue: () => Promise<void>;
   exportJsonBackup: () => string;
-  importJsonBackup: (jsonText: string) => { ok: boolean; message: string };
-  resetToSeedData: () => void;
+  importJsonBackup: (jsonText: string) => Promise<{ ok: boolean; message: string }>;
+  resetToSeedData: () => Promise<void>;
 }
 
 const InventoryContext = createContext<InventoryContextValue | null>(null);
 
 function generateUuid(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
+      return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+    }
   }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
@@ -153,12 +190,13 @@ function normalizeBarcodeKey(code: string): string {
 }
 
 function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovement[] } {
-  const storedVariants = readStorageJson<StockVariant[]>(STORAGE_KEYS.variants);
-  const storedMovements = readStorageJson<StockMovement[]>(STORAGE_KEYS.movements);
+  const rawVariants = readStorageJson<unknown>(STORAGE_KEYS.variants);
+  const rawMovements = readStorageJson<unknown>(STORAGE_KEYS.movements);
 
-  if (Array.isArray(storedVariants) && storedVariants.length > 0) {
-    let variantsChanged = false;
-    const migratedVariants = storedVariants.map((v) => {
+  if (Array.isArray(rawVariants)) {
+    const sanitizedVariants = sanitizeStoredVariants(rawVariants) ?? [];
+    let variantsChanged = sanitizedVariants.length !== rawVariants.length;
+    const migratedVariants = sanitizedVariants.map((v) => {
       const nextBy = migrateLegacyStaffName(v.updatedBy || 'Sefa') || 'Sefa';
       if (nextBy !== v.updatedBy) {
         variantsChanged = true;
@@ -167,8 +205,10 @@ function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovem
       return v;
     });
 
-    let movementsChanged = false;
-    const migratedMovements = (Array.isArray(storedMovements) ? storedMovements : []).map((m) => {
+    const sanitizedMovements = sanitizeStoredMovements(rawMovements);
+    let movementsChanged =
+      Array.isArray(rawMovements) && sanitizedMovements.length !== rawMovements.length;
+    const migratedMovements = sanitizedMovements.map((m) => {
       const nextStaff = migrateLegacyStaffName(m.staffName || 'Sefa') || 'Sefa';
       if (nextStaff !== m.staffName) {
         movementsChanged = true;
@@ -258,38 +298,28 @@ function loadInitialSound(): boolean {
   }
 }
 
-function extractInitialDeepLink(): CloudConfig | null {
-  if (typeof window !== 'undefined' && window.location.hash.includes('connect=')) {
-    const fromHash = parseConnectHash(window.location.hash);
-    if (fromHash) {
-      try {
-        window.history.replaceState(
-          null,
-          '',
-          window.location.pathname + window.location.search
-        );
-      } catch {
-        // Yoksay.
-      }
-      return fromHash;
-    }
-  }
-  return null;
-}
-
 function loadInitialCloudConfig(): CloudConfig {
+  const envDefaults = getEnvCloudDefaults();
+  if (envDefaults.enabled) {
+    return envDefaults;
+  }
+
   const stored = readStorageJson<CloudConfig>(STORAGE_KEYS.cloudConfig);
   if (stored && typeof stored.storeCode === 'string') {
-    return stored;
+    return {
+      ...stored,
+      enabled:
+        Boolean(stored.enabled && stored.url && stored.anonKey) &&
+        !isSecretSupabaseKey(stored.anonKey),
+    };
   }
 
-  return getEnvCloudDefaults();
+  return envDefaults;
 }
 
 export function InventoryProvider({ children }: { children: ReactNode }) {
   const clientIdRef = useRef<string>(generateUuid());
   const initialDataRef = useRef(loadInitialDataset());
-  const initialDeepLinkRef = useRef<CloudConfig | null>(extractInitialDeepLink());
   const initialCloudRef = useRef<CloudConfig>(loadInitialCloudConfig());
 
   const [variants, setVariants] = useState<StockVariant[]>(initialDataRef.current.variants);
@@ -301,19 +331,21 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(loadInitialSound);
   const [cloudConfig, setCloudConfig] = useState<CloudConfig>(initialCloudRef.current);
-  const [pendingDeepLink, setPendingDeepLink] = useState<CloudConfig | null>(
-    initialDeepLinkRef.current
-  );
-  const [pendingOps, setPendingOps] = useState<PendingOperation[]>(
-    () => readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps) ?? []
-  );
+  const [pendingOps, setPendingOps] = useState<PendingOperation[]>(() => {
+    const raw = readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps);
+    return Array.isArray(raw) ? raw : [];
+  });
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => ({
-    mode: initialCloudRef.current.enabled ? 'cloud' : 'local',
-    state: initialCloudRef.current.enabled ? 'syncing' : 'synced',
-    pendingCount: (readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps) ?? []).length,
-    onlinePeers: [],
-  }));
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
+    const raw = readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps);
+    const initialPending = Array.isArray(raw) ? raw.length : 0;
+    return {
+      mode: initialCloudRef.current.enabled ? 'cloud' : 'local',
+      state: initialCloudRef.current.enabled ? 'syncing' : 'synced',
+      pendingCount: initialPending,
+      onlinePeers: [],
+    };
+  });
 
   const variantsRef = useRef(variants);
   variantsRef.current = variants;
@@ -321,12 +353,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   movementsRef.current = movements;
   const staffRef = useRef(staffName);
   staffRef.current = staffName;
+  const staffListRef = useRef(staffList);
+  staffListRef.current = staffList;
   const cloudConfigRef = useRef(cloudConfig);
   cloudConfigRef.current = cloudConfig;
   const pendingOpsRef = useRef(pendingOps);
   pendingOpsRef.current = pendingOps;
 
   const broadcastRef = useRef<ReturnType<typeof createLocalBroadcastSync> | null>(null);
+  const realtimeHandleRef = useRef<ReturnType<typeof subscribeToStore> | null>(null);
+  const isFlushingRef = useRef(false);
   const cloudNoticeRef = useRef<string | undefined>(undefined);
 
   // DOM dark class senkronizasyonu
@@ -360,33 +396,51 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   // Aynı tarayıcı sekmeleri arası BroadcastChannel senkronizasyonu
   useEffect(() => {
-    const channel = createLocalBroadcastSync(clientIdRef.current, () => {
-      const nextVariants = readStorageJson<StockVariant[]>(STORAGE_KEYS.variants);
-      const nextMovements = readStorageJson<StockMovement[]>(STORAGE_KEYS.movements);
-      if (nextVariants) {
-        setVariants(nextVariants);
+    const channel = createLocalBroadcastSync(
+      clientIdRef.current,
+      cloudConfig.storeCode || DEFAULT_STORE_CODE,
+      () => {
+        const rawVariants = readStorageJson<unknown>(STORAGE_KEYS.variants);
+        const rawMovements = readStorageJson<unknown>(STORAGE_KEYS.movements);
+        const sanitizedVariants = sanitizeStoredVariants(rawVariants);
+        if (sanitizedVariants) {
+          setVariants(sanitizedVariants);
+        }
+        if (rawMovements !== null) {
+          setMovements(sanitizeStoredMovements(rawMovements));
+        }
       }
-      if (nextMovements) {
-        setMovements(nextMovements);
-      }
-    });
+    );
 
     broadcastRef.current = channel;
     return () => {
       channel.close();
       broadcastRef.current = null;
     };
-  }, []);
+  }, [cloudConfig.storeCode]);
 
   const notifyLocalTabs = useCallback(() => {
     broadcastRef.current?.notifyChange();
   }, []);
 
   const enqueueOp = useCallback((op: PendingOperation) => {
-    setPendingOps((prev) => [...prev, op]);
+    const storeCode = op.storeCode || cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
+    const withStore: PendingOperation = { ...op, storeCode };
+    setPendingOps((prev) => {
+      if (prev.some((existing) => existing.id === withStore.id)) {
+        return prev;
+      }
+      const next = [...prev, withStore];
+      writeStorageJson(STORAGE_KEYS.pendingOps, next);
+      return next;
+    });
   }, []);
 
   const flushPendingQueue = useCallback(async () => {
+    if (isFlushingRef.current) {
+      return;
+    }
+
     const cfg = cloudConfigRef.current;
     const queue = pendingOpsRef.current;
     if (!cfg.enabled || queue.length === 0) {
@@ -398,73 +452,147 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    setSyncStatus((prev) => ({ ...prev, state: 'syncing', errorMessage: undefined }));
-    const remaining: PendingOperation[] = [];
+    isFlushingRef.current = true;
+    try {
+      setSyncStatus((prev) => ({ ...prev, state: 'syncing', errorMessage: undefined }));
+      const processedIds = new Set<string>();
+      const droppedErrors: string[] = [];
 
-    for (let i = 0; i < queue.length; i += 1) {
-      const op = queue[i];
-      try {
-        if (op.kind === 'adjust') {
-          const payload = op.payload as {
-            variantId: string;
-            delta: number;
-            type: MovementType;
-            staffName: string;
-            barcodeUsed?: string;
-            imeiNote?: string;
-            note?: string;
-            localMovementId?: string;
-          };
-          const res = await rpcAdjustStock(cfg, {
-            variantId: payload.variantId,
-            delta: payload.delta,
-            type: payload.type,
-            staffName: payload.staffName,
-            barcodeUsed: payload.barcodeUsed,
-            imeiNote: payload.imeiNote,
-            note: payload.note,
-          });
-          setVariants((prev) =>
-            prev.map((v) => (v.id === res.variant.id ? res.variant : v))
-          );
-          if (payload.localMovementId) {
-            setMovements((prev) =>
-              prev.map((m) => (m.id === payload.localMovementId ? res.movement : m))
-            );
-          }
-        } else if (op.kind === 'upsert') {
-          const variant = op.payload.variant as StockVariant;
-          const saved = await upsertVariantCloud(cfg, variant);
-          setVariants((prev) => prev.map((v) => (v.id === saved.id ? saved : v)));
-        } else if (op.kind === 'delete') {
-          const id = op.payload.id as string;
-          await deleteVariantCloud(cfg, id);
-        } else if (op.kind === 'delete_model') {
-          const model = op.payload.model as string;
-          await deleteModelCloud(cfg, model);
+      for (let i = 0; i < queue.length; i += 1) {
+        const op = queue[i];
+        if (op.storeCode && op.storeCode !== cfg.storeCode) {
+          processedIds.add(op.id);
+          continue;
         }
-      } catch (err) {
-        remaining.push(...queue.slice(i));
-        setPendingOps(remaining);
-        setSyncStatus((prev) => ({
-          ...prev,
-          state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-          errorMessage: err instanceof Error ? err.message : 'Kuyruk senkronizasyon hatası',
-        }));
-        return;
-      }
-    }
 
-    setPendingOps([]);
-    setSyncStatus((prev) => ({
-      ...prev,
-      state: 'synced',
-      lastSyncedAt: new Date().toISOString(),
-      errorMessage: undefined,
-    }));
+        try {
+          if (op.kind === 'adjust') {
+            const payload = op.payload as {
+              variantId: string;
+              delta: number;
+              type: MovementType;
+              staffName: string;
+              barcodeUsed?: string;
+              imeiNote?: string;
+              note?: string;
+              localMovementId?: string;
+            };
+            const res = await rpcAdjustStock(cfg, {
+              variantId: payload.variantId,
+              delta: payload.delta,
+              type: payload.type,
+              staffName: payload.staffName,
+              barcodeUsed: payload.barcodeUsed,
+              imeiNote: payload.imeiNote,
+              note: payload.note,
+            });
+            setVariants((prev) => {
+              const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
+              writeStorageJson(STORAGE_KEYS.variants, next);
+              return next;
+            });
+            if (payload.localMovementId) {
+              setMovements((prev) => {
+                const alreadyHasServer = prev.some((m) => m.id === res.movement.id);
+                const next = alreadyHasServer
+                  ? prev.filter((m) => m.id !== payload.localMovementId)
+                  : prev.map((m) => (m.id === payload.localMovementId ? res.movement : m));
+                writeStorageJson(STORAGE_KEYS.movements, next);
+                return next;
+              });
+            }
+          } else if (op.kind === 'upsert') {
+            const variant = op.payload.variant as StockVariant;
+            const saved = await upsertVariantCloud(cfg, variant);
+            setVariants((prev) => {
+              const next = prev.map((v) => (v.id === saved.id ? saved : v));
+              writeStorageJson(STORAGE_KEYS.variants, next);
+              return next;
+            });
+            const initMovement = op.payload.initMovement as StockMovement | undefined;
+            if (initMovement) {
+              await insertInitMovementCloud(cfg, { ...initMovement, variantId: saved.id });
+            }
+          } else if (op.kind === 'delete') {
+            const id = op.payload.id as string;
+            await deleteVariantCloud(cfg, id);
+          } else if (op.kind === 'delete_ids') {
+            const ids = (op.payload.ids as string[]) ?? [];
+            await deleteVariantsByIdsCloud(cfg, ids);
+          } else if (op.kind === 'delete_model') {
+            const model = op.payload.model as string;
+            const targetNorm = normalizeTurkish(canonicalizeModelName(model) || model);
+            const matchingIds = variantsRef.current
+              .filter(
+                (v) =>
+                  normalizeTurkish(canonicalizeModelName(v.model) || v.model) === targetNorm
+              )
+              .map((v) => v.id);
+            if (matchingIds.length > 0) {
+              await deleteVariantsByIdsCloud(cfg, matchingIds);
+            }
+          } else if (op.kind === 'replace_all') {
+            const nextVariants = (op.payload.variants as StockVariant[]) ?? [];
+            const nextMovements = (op.payload.movements as StockMovement[]) ?? [];
+            const synced = await replaceStoreInventoryCloud(cfg, nextVariants, nextMovements);
+            writeStorageJson(STORAGE_KEYS.variants, synced.variants);
+            writeStorageJson(STORAGE_KEYS.movements, synced.movements);
+            setVariants(synced.variants);
+            setMovements(synced.movements);
+          }
+          processedIds.add(op.id);
+        } catch (err) {
+          if (!isRetryableSyncError(err)) {
+            processedIds.add(op.id);
+            droppedErrors.push(formatSupabaseError(err, 'İşlem bulutla uzlaştırılamadı.'));
+            continue;
+          }
+
+          if (processedIds.size > 0) {
+            setPendingOps((prev) => prev.filter((p) => !processedIds.has(p.id)));
+          }
+          setSyncStatus((prev) => ({
+            ...prev,
+            state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+            errorMessage: formatSupabaseError(err, 'Kuyruk senkronizasyon hatası'),
+          }));
+          return;
+        }
+      }
+
+      if (processedIds.size > 0) {
+        setPendingOps((prev) => prev.filter((p) => !processedIds.has(p.id)));
+      }
+      if (droppedErrors.length > 0) {
+        try {
+          const fresh = await fetchStoreSnapshot(cfg);
+          writeStorageJson(STORAGE_KEYS.variants, fresh.variants);
+          writeStorageJson(STORAGE_KEYS.movements, fresh.movements);
+          setVariants(fresh.variants);
+          setMovements(fresh.movements);
+        } catch {
+          // Snapshot alınamazsa yereli koru.
+        }
+      }
+
+      setSyncStatus((prev) => ({
+        ...prev,
+        state: 'synced',
+        lastSyncedAt: new Date().toISOString(),
+        errorMessage:
+          droppedErrors.length > 0 ? droppedErrors[droppedErrors.length - 1] : undefined,
+      }));
+    } finally {
+      isFlushingRef.current = false;
+    }
   }, []);
 
-  // Supabase Realtime aboneliği + ilk snapshot + online dinleyicisi
+  // Aktif danışman değiştiğinde Realtime kanalını koparmadan presence bilgisini güncelle
+  useEffect(() => {
+    realtimeHandleRef.current?.updatePresenceName(staffName);
+  }, [staffName]);
+
+  // Supabase Realtime aboneliği + ilk snapshot + online / visibilitychange yenileme
   useEffect(() => {
     if (!cloudConfig.enabled || !cloudConfig.url || !cloudConfig.anonKey) {
       setSyncStatus((prev) => ({
@@ -485,7 +613,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
-    let cleanupRealtime: (() => void) | null = null;
+    let realtimeHandle: ReturnType<typeof subscribeToStore> | null = null;
 
     setSyncStatus((prev) => ({
       ...prev,
@@ -494,23 +622,58 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       errorMessage: undefined,
     }));
 
+    const refreshFromCloud = async () => {
+      try {
+        await flushPendingQueue();
+        if (cancelled) {
+          return;
+        }
+        const snapshot = await fetchStoreSnapshot(cloudConfig);
+        if (cancelled) {
+          return;
+        }
+        if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
+          writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+          writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
+          setVariants(snapshot.variants);
+          setMovements(snapshot.movements);
+        }
+      } catch {
+        // Arka plan yenileme hatası ana kanalı bozmaz.
+      }
+    };
+
     void (async () => {
       try {
+        await flushPendingQueue();
+        if (cancelled) {
+          return;
+        }
         const snapshot = await fetchStoreSnapshot(cloudConfig);
         if (cancelled) {
           return;
         }
         cloudNoticeRef.current = undefined;
-        await flushPendingQueue();
-        if (cancelled) {
-          return;
-        }
+
         if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
+          writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+          writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
           setVariants(snapshot.variants);
           setMovements(snapshot.movements);
         } else if (variantsRef.current.length > 0) {
-          await uploadSeedToCloud(cloudConfig, variantsRef.current, movementsRef.current);
+          const synced = await uploadSeedToCloud(
+            cloudConfig,
+            variantsRef.current,
+            movementsRef.current
+          );
+          if (!cancelled) {
+            writeStorageJson(STORAGE_KEYS.variants, synced.variants);
+            writeStorageJson(STORAGE_KEYS.movements, synced.movements);
+            setVariants(synced.variants);
+            setMovements(synced.movements);
+          }
         }
+
         setSyncStatus((prev) => ({
           ...prev,
           mode: 'cloud',
@@ -519,7 +682,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           errorMessage: undefined,
         }));
 
-        cleanupRealtime = subscribeToStore(cloudConfig, staffName, clientIdRef.current, {
+        realtimeHandle = subscribeToStore(cloudConfig, staffRef.current, clientIdRef.current, {
           onVariantChange: (eventType, variant, oldId) => {
             if (eventType === 'DELETE' && oldId) {
               setVariants((prev) => prev.filter((v) => v.id !== oldId));
@@ -557,6 +720,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             }));
           },
         });
+        realtimeHandleRef.current = realtimeHandle;
       } catch (err) {
         if (cancelled) {
           return;
@@ -576,44 +740,37 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     })();
 
     const handleOnline = () => {
-      void flushPendingQueue();
+      void refreshFromCloud();
     };
+    const handleVisibility = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        void refreshFromCloud();
+      }
+    };
+
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnline);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
     }
 
     return () => {
       cancelled = true;
-      cleanupRealtime?.();
+      realtimeHandle?.unsubscribe();
+      realtimeHandleRef.current = null;
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnline);
       }
-    };
-  }, [cloudConfig, staffName, flushPendingQueue]);
-
-  // URL #connect= hash değişimi dinleyicisi (uygulama açıkken link açılırsa)
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    const handleHashChange = () => {
-      const parsed = parseConnectHash(window.location.hash);
-      if (parsed) {
-        setPendingDeepLink(parsed);
-        try {
-          window.history.replaceState(
-            null,
-            '',
-            window.location.pathname + window.location.search
-          );
-        } catch {
-          // Yoksay.
-        }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [cloudConfig, flushPendingQueue]);
 
   const adjustStock = useCallback(
     async (
@@ -627,12 +784,20 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         return null;
       }
 
+      const requestedDelta = Math.trunc(delta);
+      if (!Number.isFinite(requestedDelta) || requestedDelta === 0) {
+        return null;
+      }
+
       const nowIso = new Date().toISOString();
       const prevQty = target.quantity;
-      const newQty = Math.max(0, prevQty + delta);
+      const newQty = Math.max(0, prevQty + requestedDelta);
       const actualDelta = newQty - prevQty;
-      const actor = staffRef.current || 'Sistem';
+      if (actualDelta === 0) {
+        return null;
+      }
 
+      const actor = staffRef.current || 'Sistem';
       const optimisticVariant: StockVariant = {
         ...target,
         quantity: newQty,
@@ -658,10 +823,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         createdAt: nowIso,
       };
 
-      setVariants((prev) =>
-        prev.map((v) => (v.id === variantId ? optimisticVariant : v))
+      const nextVariants = variantsRef.current.map((v) =>
+        v.id === variantId ? optimisticVariant : v
       );
-      setMovements((prev) => [optimisticMovement, ...prev].slice(0, 300));
+      const nextMovements = [optimisticMovement, ...movementsRef.current].slice(0, 300);
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      writeStorageJson(STORAGE_KEYS.movements, nextMovements);
+      setVariants(nextVariants);
+      setMovements(nextMovements);
 
       if (!meta?.skipUndo && actualDelta !== 0) {
         const sign = actualDelta > 0 ? `+${actualDelta}` : `${actualDelta}`;
@@ -679,22 +848,35 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
+        const rpcDelta = type === 'sale' ? actualDelta : requestedDelta;
         try {
           const res = await rpcAdjustStock(cfg, {
             variantId,
-            delta,
+            delta: rpcDelta,
             type,
             staffName: actor,
             barcodeUsed: meta?.barcodeUsed,
             imeiNote: meta?.imeiNote,
             note: meta?.note,
           });
-          setVariants((prev) =>
-            prev.map((v) => (v.id === res.variant.id ? res.variant : v))
-          );
-          setMovements((prev) =>
-            prev.map((m) => (m.id === optimisticMovement.id ? res.movement : m))
-          );
+          setVariants((prev) => {
+            const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
+            writeStorageJson(STORAGE_KEYS.variants, next);
+            return next;
+          });
+          setMovements((prev) => {
+            const alreadyHasServer = prev.some((m) => m.id === res.movement.id);
+            const next = alreadyHasServer
+              ? prev.filter((m) => m.id !== optimisticMovement.id)
+              : prev.map((m) => (m.id === optimisticMovement.id ? res.movement : m));
+            writeStorageJson(STORAGE_KEYS.movements, next);
+            return next;
+          });
+          if (res.movement.delta === 0) {
+            setUndoEntry((prev) =>
+              prev?.originalMovementId === optimisticMovement.id ? null : prev
+            );
+          }
           setSyncStatus((prev) => ({
             ...prev,
             state: 'synced',
@@ -703,13 +885,43 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           }));
           return res.movement;
         } catch (err) {
+          if (!isRetryableSyncError(err)) {
+            setUndoEntry((prev) =>
+              prev?.originalMovementId === optimisticMovement.id ? null : prev
+            );
+            try {
+              const snapshot = await fetchStoreSnapshot(cfg);
+              writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+              writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
+              setVariants(snapshot.variants);
+              setMovements(snapshot.movements);
+            } catch {
+              setVariants((prev) => {
+                const rolled = prev.map((v) => (v.id === variantId ? target : v));
+                writeStorageJson(STORAGE_KEYS.variants, rolled);
+                return rolled;
+              });
+              setMovements((prev) => {
+                const rolled = prev.filter((m) => m.id !== optimisticMovement.id);
+                writeStorageJson(STORAGE_KEYS.movements, rolled);
+                return rolled;
+              });
+            }
+            setSyncStatus((prev) => ({
+              ...prev,
+              state: 'error',
+              errorMessage: formatSupabaseError(err, 'Stok güncellenemedi.'),
+            }));
+            return null;
+          }
+
           enqueueOp({
             id: generateUuid(),
             kind: 'adjust',
             createdAt: nowIso,
             payload: {
               variantId,
-              delta,
+              delta: rpcDelta,
               type,
               staffName: actor,
               barcodeUsed: meta?.barcodeUsed,
@@ -721,7 +933,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           setSyncStatus((prev) => ({
             ...prev,
             state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-            errorMessage: err instanceof Error ? err.message : 'Bulut senkronizasyon hatası',
+            errorMessage: formatSupabaseError(err, 'Bulut senkronizasyon hatası'),
           }));
         }
       }
@@ -737,7 +949,13 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       return;
     }
     setUndoEntry(null);
-    await adjustStock(currentUndo.variantId, -currentUndo.delta, 'adjust', {
+    const originalMovement = currentUndo.originalMovementId
+      ? movementsRef.current.find((m) => m.id === currentUndo.originalMovementId)
+      : undefined;
+    const reverseDelta = -currentUndo.delta;
+    const undoType: MovementType =
+      originalMovement?.type === 'sale' && reverseDelta > 0 ? 'return' : 'adjust';
+    await adjustStock(currentUndo.variantId, reverseDelta, undoType, {
       note: `Geri alındı: ${currentUndo.label}`,
       skipUndo: true,
     });
@@ -753,6 +971,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const findVariantByKey = useCallback(
+    (model: string, storage: string, colorName: string): StockVariant | undefined => {
+      const targetKey = getNormalizedVariantKey(model, storage, colorName);
+      return variantsRef.current.find(
+        (v) => getNormalizedVariantKey(v.model, v.storage, v.colorName) === targetKey
+      );
+    },
+    []
+  );
+
   const bindBarcodeToVariant = useCallback(
     async (variantId: string, barcode: string) => {
       const normalized = barcode.trim().replace(/[\s-]/g, '');
@@ -765,52 +993,62 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       const actor = staffRef.current || 'Sistem';
       const touchedVariants: StockVariant[] = [];
 
-      setVariants((prev) =>
-        prev.map((v) => {
-          if (v.id === variantId) {
-            const exists = v.barcodes.some((b) => normalizeBarcodeKey(b) === normKey);
-            if (exists) {
-              return v;
-            }
-            const updated: StockVariant = {
-              ...v,
-              barcodes: [...v.barcodes, normalized],
-              updatedAt: nowIso,
-              updatedBy: actor,
-            };
-            touchedVariants.push(updated);
-            return updated;
-          }
-
-          const hadBarcode = v.barcodes.some((b) => normalizeBarcodeKey(b) === normKey);
-          if (!hadBarcode) {
+      const nextVariants = variantsRef.current.map((v) => {
+        if (v.id === variantId) {
+          const exists = v.barcodes.some((b) => normalizeBarcodeKey(b) === normKey);
+          if (exists) {
             return v;
           }
-          const cleaned: StockVariant = {
+          const updated: StockVariant = {
             ...v,
-            barcodes: v.barcodes.filter((b) => normalizeBarcodeKey(b) !== normKey),
+            barcodes: [...v.barcodes, normalized],
             updatedAt: nowIso,
             updatedBy: actor,
           };
-          touchedVariants.push(cleaned);
-          return cleaned;
-        })
-      );
+          touchedVariants.push(updated);
+          return updated;
+        }
 
+        const hadBarcode = v.barcodes.some((b) => normalizeBarcodeKey(b) === normKey);
+        if (!hadBarcode) {
+          return v;
+        }
+        const cleaned: StockVariant = {
+          ...v,
+          barcodes: v.barcodes.filter((b) => normalizeBarcodeKey(b) !== normKey),
+          updatedAt: nowIso,
+          updatedBy: actor,
+        };
+        touchedVariants.push(cleaned);
+        return cleaned;
+      });
+
+      if (touchedVariants.length === 0) {
+        return;
+      }
+
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      setVariants(nextVariants);
       notifyLocalTabs();
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         for (const updatedVariant of touchedVariants) {
           try {
-            await upsertVariantCloud(cfg, updatedVariant);
-          } catch {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'upsert',
-              createdAt: nowIso,
-              payload: { variant: updatedVariant },
+            await updateVariantFieldsCloud(cfg, updatedVariant.id, {
+              barcodes: updatedVariant.barcodes,
+              updatedAt: updatedVariant.updatedAt,
+              updatedBy: updatedVariant.updatedBy,
             });
+          } catch (err) {
+            if (isRetryableSyncError(err)) {
+              enqueueOp({
+                id: generateUuid(),
+                kind: 'upsert',
+                createdAt: nowIso,
+                payload: { variant: updatedVariant },
+              });
+            }
           }
         }
       }
@@ -825,35 +1063,45 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       const actor = staffRef.current || 'Sistem';
       let updatedTarget: StockVariant | null = null;
 
-      setVariants((prev) =>
-        prev.map((v) => {
-          if (v.id !== variantId) {
-            return v;
-          }
-          updatedTarget = {
-            ...v,
-            barcodes: v.barcodes.filter((b) => normalizeBarcodeKey(b) !== normKey),
-            updatedAt: nowIso,
-            updatedBy: actor,
-          };
-          return updatedTarget;
-        })
-      );
+      const nextVariants = variantsRef.current.map((v) => {
+        if (v.id !== variantId) {
+          return v;
+        }
+        updatedTarget = {
+          ...v,
+          barcodes: v.barcodes.filter((b) => normalizeBarcodeKey(b) !== normKey),
+          updatedAt: nowIso,
+          updatedBy: actor,
+        };
+        return updatedTarget;
+      });
 
+      if (!updatedTarget) {
+        return;
+      }
+
+      const variantToSync: StockVariant = updatedTarget;
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      setVariants(nextVariants);
       notifyLocalTabs();
 
       const cfg = cloudConfigRef.current;
-      if (cfg.enabled && updatedTarget) {
-        const variantToSync = updatedTarget;
+      if (cfg.enabled) {
         try {
-          await upsertVariantCloud(cfg, variantToSync);
-        } catch {
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'upsert',
-            createdAt: nowIso,
-            payload: { variant: variantToSync },
+          await updateVariantFieldsCloud(cfg, variantToSync.id, {
+            barcodes: variantToSync.barcodes,
+            updatedAt: variantToSync.updatedAt,
+            updatedBy: variantToSync.updatedBy,
           });
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            enqueueOp({
+              id: generateUuid(),
+              kind: 'upsert',
+              createdAt: nowIso,
+              payload: { variant: variantToSync },
+            });
+          }
         }
       }
     },
@@ -861,23 +1109,47 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   );
 
   const addVariant = useCallback(
-    async (input: NewVariantInput): Promise<StockVariant> => {
+    async (input: NewVariantInput): Promise<AddVariantResult> => {
+      const canonicalModel = canonicalizeModelName(input.model) || input.model.trim();
+      const canonicalStorage = canonicalizeStorage(input.storage) || input.storage.trim();
+      const canonicalColor = canonicalizeColorName(input.colorName) || input.colorName.trim();
+
+      const existing = findVariantByKey(canonicalModel, canonicalStorage, canonicalColor);
+      if (existing) {
+        return { status: 'duplicate', existing };
+      }
+
       const nowIso = new Date().toISOString();
       const actor = staffRef.current || 'Sistem';
       const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
+
+      const ownedBarcodes = new Set<string>();
+      for (const variant of variantsRef.current) {
+        for (const barcode of variant.barcodes) {
+          ownedBarcodes.add(normalizeBarcodeKey(barcode));
+        }
+      }
+
+      const uniqueCleanBarcodes = Array.from(
+        new Set(
+          (input.barcodes ?? [])
+            .map((b) => b.trim().replace(/[\s-]/g, ''))
+            .filter((b) => Boolean(b) && !ownedBarcodes.has(normalizeBarcodeKey(b)))
+        )
+      );
 
       const created: StockVariant = {
         id: generateUuid(),
         storeCode,
         series: input.series,
-        model: input.model.trim(),
-        storage: input.storage.trim(),
-        colorName: input.colorName.trim(),
+        model: canonicalModel,
+        storage: canonicalStorage,
+        colorName: canonicalColor,
         colorHex: input.colorHex,
         skuCode: input.skuCode?.trim() || undefined,
-        quantity: Math.max(0, input.quantity),
-        minStock: input.minStock ?? 2,
-        barcodes: input.barcodes ?? [],
+        quantity: sanitizeNonNegativeInt(input.quantity, 0),
+        minStock: sanitizeNonNegativeInt(input.minStock, 2),
+        barcodes: uniqueCleanBarcodes,
         updatedAt: nowIso,
         updatedBy: actor,
       };
@@ -899,55 +1171,140 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         createdAt: nowIso,
       };
 
-      setVariants((prev) => [created, ...prev]);
-      setMovements((prev) => [initMovement, ...prev].slice(0, 300));
+      const nextVariants = [created, ...variantsRef.current];
+      const nextMovements = [initMovement, ...movementsRef.current].slice(0, 300);
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      writeStorageJson(STORAGE_KEYS.movements, nextMovements);
+      setVariants(nextVariants);
+      setMovements(nextMovements);
       notifyLocalTabs();
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         try {
           const saved = await upsertVariantCloud(cfg, created);
-          setVariants((prev) => prev.map((v) => (v.id === created.id ? saved : v)));
-          return saved;
-        } catch {
+          setVariants((prev) => {
+            const next = prev.map((v) => (v.id === created.id ? saved : v));
+            writeStorageJson(STORAGE_KEYS.variants, next);
+            return next;
+          });
+          await insertInitMovementCloud(cfg, { ...initMovement, variantId: saved.id });
+          return { status: 'created', variant: saved };
+        } catch (err) {
+          if (!isRetryableSyncError(err)) {
+            try {
+              const fresh = await fetchStoreSnapshot(cfg);
+              writeStorageJson(STORAGE_KEYS.variants, fresh.variants);
+              writeStorageJson(STORAGE_KEYS.movements, fresh.movements);
+              setVariants(fresh.variants);
+              setMovements(fresh.movements);
+              const matched = fresh.variants.find(
+                (v) =>
+                  getNormalizedVariantKey(v.model, v.storage, v.colorName) ===
+                  getNormalizedVariantKey(canonicalModel, canonicalStorage, canonicalColor)
+              );
+              if (matched) {
+                return { status: 'duplicate', existing: matched };
+              }
+            } catch {
+              setVariants((prev) => {
+                const rolled = prev.filter((v) => v.id !== created.id);
+                writeStorageJson(STORAGE_KEYS.variants, rolled);
+                return rolled;
+              });
+              setMovements((prev) => {
+                const rolled = prev.filter((m) => m.id !== initMovement.id);
+                writeStorageJson(STORAGE_KEYS.movements, rolled);
+                return rolled;
+              });
+            }
+            return { status: 'created', variant: created };
+          }
+
           enqueueOp({
             id: generateUuid(),
             kind: 'upsert',
             createdAt: nowIso,
-            payload: { variant: created },
+            payload: { variant: created, initMovement },
           });
         }
       }
 
-      return created;
+      return { status: 'created', variant: created };
     },
-    [enqueueOp, notifyLocalTabs]
+    [enqueueOp, findVariantByKey, notifyLocalTabs]
   );
 
   const updateVariant = useCallback(
-    async (id: string, patch: Partial<Omit<StockVariant, 'id' | 'storeCode'>>) => {
+    async (
+      id: string,
+      patch: Partial<Omit<StockVariant, 'id' | 'storeCode'>>
+    ): Promise<UpdateVariantResult> => {
       const existing = variantsRef.current.find((v) => v.id === id);
       if (!existing) {
-        return;
+        return { ok: false, error: 'Varyant bulunamadı.' };
+      }
+
+      const nextModel =
+        patch.model !== undefined
+          ? canonicalizeModelName(patch.model) || patch.model.trim()
+          : existing.model;
+      const nextStorage =
+        patch.storage !== undefined
+          ? canonicalizeStorage(patch.storage) || patch.storage.trim()
+          : existing.storage;
+      const nextColorName =
+        patch.colorName !== undefined
+          ? canonicalizeColorName(patch.colorName) || patch.colorName.trim()
+          : existing.colorName;
+
+      if (!nextModel || !nextStorage || !nextColorName) {
+        return { ok: false, error: 'Model, hafıza ve renk alanları boş bırakılamaz.' };
+      }
+
+      const nextKey = getNormalizedVariantKey(nextModel, nextStorage, nextColorName);
+      const collision = variantsRef.current.find(
+        (v) =>
+          v.id !== id && getNormalizedVariantKey(v.model, v.storage, v.colorName) === nextKey
+      );
+      if (collision) {
+        return {
+          ok: false,
+          error: `${collision.model} · ${collision.storage} · ${collision.colorName} varyantı zaten mevcut.`,
+        };
       }
 
       const nowIso = new Date().toISOString();
       const actor = staffRef.current || 'Sistem';
       const nextQty =
-        patch.quantity !== undefined ? Math.max(0, patch.quantity) : existing.quantity;
+        patch.quantity !== undefined
+          ? sanitizeNonNegativeInt(patch.quantity, existing.quantity)
+          : existing.quantity;
+      const nextMinStock =
+        patch.minStock !== undefined
+          ? sanitizeNonNegativeInt(patch.minStock, existing.minStock)
+          : existing.minStock;
 
       const updated: StockVariant = {
         ...existing,
         ...patch,
+        model: nextModel,
+        storage: nextStorage,
+        colorName: nextColorName,
         quantity: nextQty,
+        minStock: nextMinStock,
         updatedAt: nowIso,
         updatedBy: actor,
       };
 
-      setVariants((prev) => prev.map((v) => (v.id === id ? updated : v)));
+      const nextVariants = variantsRef.current.map((v) => (v.id === id ? updated : v));
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      setVariants(nextVariants);
 
-      if (nextQty !== existing.quantity) {
-        const movement: StockMovement = {
+      const qtyDelta = nextQty - existing.quantity;
+      let optimisticMovement: StockMovement | null = null;
+      if (qtyDelta !== 0) {
+        optimisticMovement = {
           id: generateUuid(),
           storeCode: existing.storeCode,
           variantId: existing.id,
@@ -955,14 +1312,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           storageSnapshot: updated.storage,
           colorSnapshot: updated.colorName,
           type: 'adjust',
-          delta: nextQty - existing.quantity,
+          delta: qtyDelta,
           prevQty: existing.quantity,
           newQty: nextQty,
           staffName: actor,
           note: 'Varyant düzenleme ile güncellendi',
           createdAt: nowIso,
         };
-        setMovements((prev) => [movement, ...prev].slice(0, 300));
+        const nextMovements = [optimisticMovement, ...movementsRef.current].slice(0, 300);
+        writeStorageJson(STORAGE_KEYS.movements, nextMovements);
+        setMovements(nextMovements);
       }
 
       notifyLocalTabs();
@@ -970,16 +1329,97 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         try {
-          await upsertVariantCloud(cfg, updated);
-        } catch {
+          const savedFields = await updateVariantFieldsCloud(cfg, id, {
+            series: updated.series,
+            model: updated.model,
+            storage: updated.storage,
+            colorName: updated.colorName,
+            colorHex: updated.colorHex,
+            skuCode: updated.skuCode,
+            minStock: updated.minStock,
+            barcodes: updated.barcodes,
+            updatedAt: updated.updatedAt,
+            updatedBy: updated.updatedBy,
+          });
+          setVariants((prev) => {
+            const next = prev.map((v) =>
+              v.id === savedFields.id
+                ? qtyDelta === 0
+                  ? savedFields
+                  : { ...savedFields, quantity: updated.quantity }
+                : v
+            );
+            writeStorageJson(STORAGE_KEYS.variants, next);
+            return next;
+          });
+
+          if (qtyDelta !== 0) {
+            const res = await rpcAdjustStock(cfg, {
+              variantId: id,
+              delta: qtyDelta,
+              type: 'adjust',
+              staffName: actor,
+              note: 'Varyant düzenleme ile güncellendi',
+            });
+            setVariants((prev) => {
+              const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
+              writeStorageJson(STORAGE_KEYS.variants, next);
+              return next;
+            });
+            if (optimisticMovement) {
+              const localMovId = optimisticMovement.id;
+              setMovements((prev) => {
+                const alreadyHasServer = prev.some((m) => m.id === res.movement.id);
+                const next = alreadyHasServer
+                  ? prev.filter((m) => m.id !== localMovId)
+                  : prev.map((m) => (m.id === localMovId ? res.movement : m));
+                writeStorageJson(STORAGE_KEYS.movements, next);
+                return next;
+              });
+            }
+          }
+        } catch (err) {
+          if (!isRetryableSyncError(err)) {
+            const rolledVariants = variantsRef.current.map((v) => (v.id === id ? existing : v));
+            writeStorageJson(STORAGE_KEYS.variants, rolledVariants);
+            setVariants(rolledVariants);
+            if (optimisticMovement) {
+              const localMovId = optimisticMovement.id;
+              const rolledMovements = movementsRef.current.filter((m) => m.id !== localMovId);
+              writeStorageJson(STORAGE_KEYS.movements, rolledMovements);
+              setMovements(rolledMovements);
+            }
+            return {
+              ok: false,
+              error: formatSupabaseError(err, 'Varyant güncellenemedi.'),
+            };
+          }
+
           enqueueOp({
             id: generateUuid(),
             kind: 'upsert',
             createdAt: nowIso,
             payload: { variant: updated },
           });
+          if (qtyDelta !== 0) {
+            enqueueOp({
+              id: generateUuid(),
+              kind: 'adjust',
+              createdAt: nowIso,
+              payload: {
+                variantId: id,
+                delta: qtyDelta,
+                type: 'adjust',
+                staffName: actor,
+                note: 'Varyant düzenleme ile güncellendi',
+                localMovementId: optimisticMovement?.id,
+              },
+            });
+          }
         }
       }
+
+      return { ok: true };
     },
     [enqueueOp, notifyLocalTabs]
   );
@@ -987,20 +1427,24 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const deleteVariant = useCallback(
     async (id: string) => {
       const nowIso = new Date().toISOString();
-      setVariants((prev) => prev.filter((v) => v.id !== id));
+      const nextVariants = variantsRef.current.filter((v) => v.id !== id);
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      setVariants(nextVariants);
       notifyLocalTabs();
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         try {
           await deleteVariantCloud(cfg, id);
-        } catch {
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'delete',
-            createdAt: nowIso,
-            payload: { id },
-          });
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            enqueueOp({
+              id: generateUuid(),
+              kind: 'delete',
+              createdAt: nowIso,
+              payload: { id },
+            });
+          }
         }
       }
     },
@@ -1010,21 +1454,34 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const deleteModel = useCallback(
     async (model: string) => {
       const nowIso = new Date().toISOString();
-      const targetNorm = normalizeTurkish(model);
-      setVariants((prev) => prev.filter((v) => normalizeTurkish(v.model) !== targetNorm));
+      const targetNorm = normalizeTurkish(canonicalizeModelName(model) || model);
+      const matchingIds = variantsRef.current
+        .filter(
+          (v) =>
+            normalizeTurkish(v.model) === normalizeTurkish(model) ||
+            normalizeTurkish(canonicalizeModelName(v.model) || v.model) === targetNorm
+        )
+        .map((v) => v.id);
+
+      const idSet = new Set(matchingIds);
+      const nextVariants = variantsRef.current.filter((v) => !idSet.has(v.id));
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+      setVariants(nextVariants);
       notifyLocalTabs();
 
       const cfg = cloudConfigRef.current;
-      if (cfg.enabled) {
+      if (cfg.enabled && matchingIds.length > 0) {
         try {
-          await deleteModelCloud(cfg, model);
-        } catch {
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'delete_model',
-            createdAt: nowIso,
-            payload: { model },
-          });
+          await deleteVariantsByIdsCloud(cfg, matchingIds);
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            enqueueOp({
+              id: generateUuid(),
+              kind: 'delete_ids',
+              createdAt: nowIso,
+              payload: { ids: matchingIds },
+            });
+          }
         }
       }
     },
@@ -1043,25 +1500,39 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       let added = 0;
       let updated = 0;
       const newMovements: StockMovement[] = [];
+      const touchedVariants: StockVariant[] = [];
       let nextVariants: StockVariant[];
 
       if (mode === 'replace') {
-        nextVariants = parsedItems.map((item) => {
+        const seenKeys = new Set<string>();
+        nextVariants = [];
+        for (const item of parsedItems) {
+          const canonicalModel = canonicalizeModelName(item.model) || item.model.trim();
+          const canonicalStorage = canonicalizeStorage(item.storage) || item.storage.trim();
+          const canonicalColor = canonicalizeColorName(item.colorName) || item.colorName.trim();
+          const key = getNormalizedVariantKey(canonicalModel, canonicalStorage, canonicalColor);
+          if (seenKeys.has(key)) {
+            continue;
+          }
+          seenKeys.add(key);
+
           added += 1;
           const v: StockVariant = {
             id: generateUuid(),
             storeCode,
             series: item.series,
-            model: item.model,
-            storage: item.storage,
-            colorName: item.colorName,
+            model: canonicalModel,
+            storage: canonicalStorage,
+            colorName: canonicalColor,
             colorHex: item.colorHex,
-            quantity: Math.max(0, item.quantity),
+            quantity: sanitizeNonNegativeInt(item.quantity, 0),
             minStock: 2,
             barcodes: [],
             updatedAt: nowIso,
             updatedBy: actor,
           };
+          nextVariants.push(v);
+          touchedVariants.push(v);
           newMovements.push({
             id: generateUuid(),
             storeCode,
@@ -1077,32 +1548,34 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             note: 'Not içe aktarma (liste değiştirildi)',
             createdAt: nowIso,
           });
-          return v;
-        });
+        }
       } else {
         const working = [...variantsRef.current];
-        const makeKey = (model: string, storage: string, color: string) =>
-          `${normalizeTurkish(model)}::${normalizeTurkish(storage)}::${normalizeTurkish(color)}`;
 
         for (const item of parsedItems) {
-          const key = makeKey(item.model, item.storage, item.colorName);
+          const canonicalModel = canonicalizeModelName(item.model) || item.model.trim();
+          const canonicalStorage = canonicalizeStorage(item.storage) || item.storage.trim();
+          const canonicalColor = canonicalizeColorName(item.colorName) || item.colorName.trim();
+          const key = getNormalizedVariantKey(canonicalModel, canonicalStorage, canonicalColor);
           const idx = working.findIndex(
-            (v) => makeKey(v.model, v.storage, v.colorName) === key
+            (v) => getNormalizedVariantKey(v.model, v.storage, v.colorName) === key
           );
 
           if (idx !== -1) {
             const existing = working[idx];
             const targetQty = item.needsCount
               ? existing.quantity
-              : Math.max(0, item.quantity);
+              : sanitizeNonNegativeInt(item.quantity, existing.quantity);
 
             if (targetQty !== existing.quantity) {
-              working[idx] = {
+              const modified: StockVariant = {
                 ...existing,
                 quantity: targetQty,
                 updatedAt: nowIso,
                 updatedBy: actor,
               };
+              working[idx] = modified;
+              touchedVariants.push(modified);
               updated += 1;
               newMovements.push({
                 id: generateUuid(),
@@ -1125,17 +1598,18 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               id: generateUuid(),
               storeCode,
               series: item.series,
-              model: item.model,
-              storage: item.storage,
-              colorName: item.colorName,
+              model: canonicalModel,
+              storage: canonicalStorage,
+              colorName: canonicalColor,
               colorHex: item.colorHex,
-              quantity: Math.max(0, item.quantity),
+              quantity: sanitizeNonNegativeInt(item.quantity, 0),
               minStock: 2,
               barcodes: [],
               updatedAt: nowIso,
               updatedBy: actor,
             };
             working.unshift(created);
+            touchedVariants.push(created);
             added += 1;
             newMovements.push({
               id: generateUuid(),
@@ -1157,24 +1631,61 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         nextVariants = working;
       }
 
-      setVariants(nextVariants);
+      const nextMovements =
+        newMovements.length > 0
+          ? [...newMovements, ...movementsRef.current].slice(0, 300)
+          : movementsRef.current;
+
+      writeStorageJson(STORAGE_KEYS.variants, nextVariants);
       if (newMovements.length > 0) {
-        setMovements((prev) => [...newMovements, ...prev].slice(0, 300));
+        writeStorageJson(STORAGE_KEYS.movements, nextMovements);
+        setMovements(nextMovements);
       }
+      setVariants(nextVariants);
       notifyLocalTabs();
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         try {
-          await uploadSeedToCloud(cfg, nextVariants, newMovements);
-        } catch {
-          for (const v of nextVariants) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'upsert',
-              createdAt: nowIso,
-              payload: { variant: v },
-            });
+          if (mode === 'replace') {
+            const synced = await replaceStoreInventoryCloud(cfg, nextVariants, newMovements);
+            writeStorageJson(STORAGE_KEYS.variants, synced.variants);
+            writeStorageJson(STORAGE_KEYS.movements, synced.movements);
+            setVariants(synced.variants);
+            setMovements(synced.movements);
+          } else if (touchedVariants.length > 0) {
+            const synced = await uploadSeedToCloud(cfg, touchedVariants, newMovements);
+            const byKey = new Map(
+              synced.variants.map((v) => [
+                getNormalizedVariantKey(v.model, v.storage, v.colorName),
+                v,
+              ])
+            );
+            const reconciled = nextVariants.map(
+              (v) => byKey.get(getNormalizedVariantKey(v.model, v.storage, v.colorName)) ?? v
+            );
+            writeStorageJson(STORAGE_KEYS.variants, reconciled);
+            setVariants(reconciled);
+          }
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            if (mode === 'replace') {
+              enqueueOp({
+                id: generateUuid(),
+                kind: 'replace_all',
+                createdAt: nowIso,
+                payload: { variants: nextVariants, movements: newMovements },
+              });
+            } else {
+              for (const v of touchedVariants) {
+                enqueueOp({
+                  id: generateUuid(),
+                  kind: 'upsert',
+                  createdAt: nowIso,
+                  payload: { variant: v },
+                });
+              }
+            }
           }
         }
       }
@@ -1185,10 +1696,13 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   );
 
   const setStaffName = useCallback((name: string) => {
-    const clean = migrateLegacyStaffName(name) || 'Sefa';
-    setStaffNameState(clean);
+    const trimmed = name.trim() || 'Sefa';
+    const key = trimmed.toLocaleLowerCase('tr-TR');
+    const matched =
+      staffListRef.current.find((n) => n.toLocaleLowerCase('tr-TR') === key) ?? trimmed;
+    setStaffNameState(matched);
     try {
-      localStorage.setItem(STORAGE_KEYS.staff, clean);
+      localStorage.setItem(STORAGE_KEYS.staff, matched);
     } catch {
       // Yoksay.
     }
@@ -1196,20 +1710,19 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   const addStaffMember = useCallback(
     (name: string) => {
-      const clean = migrateLegacyStaffName(name);
+      const clean = name.trim();
       if (!clean) {
         return;
       }
-      setStaffList((prev) => {
-        const key = clean.toLocaleLowerCase('tr-TR');
-        const existing = prev.find((n) => n.toLocaleLowerCase('tr-TR') === key);
-        if (existing) {
-          return prev;
-        }
-        const next = [...prev, clean];
-        writeStorageJson(STORAGE_KEYS.staffList, next);
-        return next;
-      });
+      const key = clean.toLocaleLowerCase('tr-TR');
+      const existing = staffListRef.current.find((n) => n.toLocaleLowerCase('tr-TR') === key);
+      if (existing) {
+        setStaffName(existing);
+        return;
+      }
+      const next = [...staffListRef.current, clean];
+      writeStorageJson(STORAGE_KEYS.staffList, next);
+      setStaffList(next);
       setStaffName(clean);
     },
     [setStaffName]
@@ -1255,10 +1768,20 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         writeStorageJson(STORAGE_KEYS.cloudConfig, normalized);
         setCloudConfig(normalized);
         if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
+          writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+          writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
           setVariants(snapshot.variants);
           setMovements(snapshot.movements);
         } else if (variantsRef.current.length > 0) {
-          await uploadSeedToCloud(cloudConfig, variantsRef.current, movementsRef.current);
+          const synced = await uploadSeedToCloud(
+            normalized,
+            variantsRef.current,
+            movementsRef.current
+          );
+          writeStorageJson(STORAGE_KEYS.variants, synced.variants);
+          writeStorageJson(STORAGE_KEYS.movements, synced.movements);
+          setVariants(synced.variants);
+          setMovements(synced.movements);
         }
         return { ok: true };
       } catch (err) {
@@ -1333,48 +1856,95 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const importJsonBackup = useCallback(
-    (jsonText: string): { ok: boolean; message: string } => {
-      try {
-        const parsed = JSON.parse(jsonText) as {
-          variants?: StockVariant[];
-          movements?: StockMovement[];
-        };
-        if (!Array.isArray(parsed.variants)) {
-          return { ok: false, message: 'Geçersiz yedek dosyası: variants dizisi bulunamadı.' };
-        }
-        setVariants(parsed.variants);
-        setMovements(Array.isArray(parsed.movements) ? parsed.movements : []);
-        notifyLocalTabs();
-        return {
-          ok: true,
-          message: `${parsed.variants.length} varyant başarıyla geri yüklendi.`,
-        };
-      } catch {
-        return { ok: false, message: 'JSON formatı ayrıştırılamadı.' };
+    async (jsonText: string): Promise<{ ok: boolean; message: string }> => {
+      const validation = validateBackupPayload(jsonText);
+      if (!validation.ok) {
+        return validation;
       }
+
+      const nowIso = new Date().toISOString();
+      const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
+      const scopedVariants = validation.variants.map((v) => ({ ...v, storeCode }));
+      const scopedMovements = validation.movements.map((m) => ({ ...m, storeCode }));
+
+      writeStorageJson(STORAGE_KEYS.variants, scopedVariants);
+      writeStorageJson(STORAGE_KEYS.movements, scopedMovements);
+      writeStorageJson(STORAGE_KEYS.pendingOps, []);
+      setPendingOps([]);
+      setUndoEntry(null);
+      setVariants(scopedVariants);
+      setMovements(scopedMovements);
+      notifyLocalTabs();
+
+      const cfg = cloudConfigRef.current;
+      if (cfg.enabled) {
+        try {
+          const synced = await replaceStoreInventoryCloud(cfg, scopedVariants, scopedMovements);
+          writeStorageJson(STORAGE_KEYS.variants, synced.variants);
+          writeStorageJson(STORAGE_KEYS.movements, synced.movements);
+          setVariants(synced.variants);
+          setMovements(synced.movements);
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            enqueueOp({
+              id: generateUuid(),
+              kind: 'replace_all',
+              createdAt: nowIso,
+              payload: { variants: scopedVariants, movements: scopedMovements },
+            });
+          } else {
+            return {
+              ok: false,
+              message: formatSupabaseError(err, 'Buluta yedek geri yüklenemedi.'),
+            };
+          }
+        }
+      }
+
+      return {
+        ok: true,
+        message: `${scopedVariants.length} varyant başarıyla geri yüklendi.`,
+      };
     },
-    [notifyLocalTabs]
+    [enqueueOp, notifyLocalTabs]
   );
 
-  const resetToSeedData = useCallback(() => {
+  const resetToSeedData = useCallback(async () => {
+    const nowIso = new Date().toISOString();
     const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
     const seed = createSeedData(storeCode);
+    writeStorageJson(STORAGE_KEYS.variants, seed.variants);
+    writeStorageJson(STORAGE_KEYS.movements, seed.movements);
+    writeStorageJson(STORAGE_KEYS.pendingOps, []);
     setVariants(seed.variants);
     setMovements(seed.movements);
     setUndoEntry(null);
     setPendingOps([]);
     notifyLocalTabs();
-    if (cloudConfigRef.current.enabled) {
-      void uploadSeedToCloud(cloudConfigRef.current, seed.variants, seed.movements);
+
+    const cfg = cloudConfigRef.current;
+    if (cfg.enabled) {
+      try {
+        const synced = await replaceStoreInventoryCloud(cfg, seed.variants, seed.movements);
+        writeStorageJson(STORAGE_KEYS.variants, synced.variants);
+        writeStorageJson(STORAGE_KEYS.movements, synced.movements);
+        setVariants(synced.variants);
+        setMovements(synced.movements);
+      } catch (err) {
+        if (isRetryableSyncError(err)) {
+          enqueueOp({
+            id: generateUuid(),
+            kind: 'replace_all',
+            createdAt: nowIso,
+            payload: { variants: seed.variants, movements: seed.movements },
+          });
+        }
+      }
     }
-  }, [notifyLocalTabs]);
+  }, [enqueueOp, notifyLocalTabs]);
 
   const dismissUndo = useCallback(() => {
     setUndoEntry(null);
-  }, []);
-
-  const dismissDeepLink = useCallback(() => {
-    setPendingDeepLink(null);
   }, []);
 
   const value: InventoryContextValue = {
@@ -1387,12 +1957,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     cloudConfig,
     syncStatus,
     undoEntry,
-    pendingDeepLink,
     dismissUndo,
-    dismissDeepLink,
     adjustStock,
     undoLastAction,
     findVariantByBarcode,
+    findVariantByKey,
     bindBarcodeToVariant,
     unbindBarcodeFromVariant,
     addVariant,

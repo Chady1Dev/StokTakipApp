@@ -27,6 +27,8 @@ import {
   SAMSUNG_MODEL_CATALOG,
   getCatalogModelRank,
 } from '../../data/samsungCatalog';
+import { inferSeriesFromModel } from '../../utils/noteParser';
+import { sanitizeNonNegativeInt } from '../../utils/validation';
 
 export interface BindBarcodeSheetProps {
   barcode: string;
@@ -256,7 +258,7 @@ export function BindBarcodeSheet({
         storage,
         colorName: canonicalColor,
         colorHex: resolvedHex,
-        quantity: Math.max(0, Math.floor(initialStock) || 0),
+        quantity: sanitizeNonNegativeInt(initialStock, 0),
         barcodes: [barcode],
       });
     } catch (err) {
@@ -588,7 +590,13 @@ export function BindBarcodeSheet({
                       id="new-variant-model"
                       type="text"
                       value={model}
-                      onChange={(e) => setModel(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setModel(val);
+                        if (val.trim()) {
+                          setSeries(inferSeriesFromModel(val));
+                        }
+                      }}
                       placeholder="Model ara veya yazın (ör. Galaxy S26 Ultra)"
                       className="w-full rounded-[10px] bg-transparent pl-9 pr-3.5 py-2.5 text-sm font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-500"
                     />
@@ -697,10 +705,8 @@ export function BindBarcodeSheet({
                     inputMode="numeric"
                     value={initialStock}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setInitialStock(
-                        Number.isNaN(val) ? 0 : Math.max(0, Math.min(999, val))
-                      );
+                      const clean = sanitizeNonNegativeInt(e.target.value, 0);
+                      setInitialStock(Math.min(999, clean));
                     }}
                     aria-label="Başlangıç stok adedi"
                     className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-center text-base font-extrabold tabular-nums text-slate-900 focus:border-[#1428A0] focus:outline-none focus:ring-2 focus:ring-[#1428A0]/20 dark:border-slate-700 dark:bg-[#1B2438] dark:text-white"

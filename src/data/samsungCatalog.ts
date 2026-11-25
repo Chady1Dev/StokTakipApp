@@ -103,3 +103,48 @@ export function getCatalogModelRank(model: string): number {
   const rank = CATALOG_RANK_MAP.get(normalizeTurkish(model));
   return rank === undefined ? Number.MAX_SAFE_INTEGER : rank;
 }
+
+const CATALOG_CANONICAL_MAP = new Map<string, string>(
+  ALL_CATALOG_MODELS.map((entry) => [normalizeTurkish(entry.model), entry.model])
+);
+
+/**
+ * Model adını katalogdaki resmi biçimine (veya temizlenmiş baş harfi büyük biçime) dönüştürür.
+ */
+export function canonicalizeModelName(rawModel: string): string {
+  const collapsed = rawModel.trim().replace(/\s+/g, ' ');
+  if (!collapsed) {
+    return '';
+  }
+  const exact = CATALOG_CANONICAL_MAP.get(normalizeTurkish(collapsed));
+  if (exact) {
+    return exact;
+  }
+  // Başında "Galaxy" eksikse ama "Galaxy <model>" katalogda varsa eşle
+  if (!/^galaxy\s+/i.test(collapsed)) {
+    const withGalaxy = CATALOG_CANONICAL_MAP.get(normalizeTurkish(`Galaxy ${collapsed}`));
+    if (withGalaxy) {
+      return withGalaxy;
+    }
+  }
+  return collapsed;
+}
+
+/**
+ * Depolama kapasitesini standart `"128 GB"` / `"1 TB"` formatına dönüştürür.
+ */
+export function canonicalizeStorage(rawStorage: string): string {
+  const collapsed = rawStorage.trim().replace(/\s+/g, ' ');
+  const match = collapsed.match(/^(\d+)\s*(tb|gb)$/i);
+  if (!match) {
+    return collapsed;
+  }
+  return `${match[1]} ${match[2].toUpperCase()}`;
+}
+
+/**
+ * Bir varyant için büyük/küçük harf ve Türkçe karakter duyarsız tekil anahtar üretir.
+ */
+export function buildVariantKey(model: string, storage: string, colorName: string): string {
+  return `${normalizeTurkish(canonicalizeModelName(model))}::${normalizeTurkish(canonicalizeStorage(storage))}::${normalizeTurkish(colorName)}`;
+}

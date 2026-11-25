@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
+import { MAX_BACKUP_FILE_BYTES } from '../../utils/validation';
 
 export function SettingsView() {
   const {
@@ -95,11 +96,20 @@ export function SettingsView() {
     if (!file) {
       return;
     }
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      setBackupFeedback({
+        ok: false,
+        message: 'Yedek dosyası çok büyük (en fazla 2 MB yüklenebilir).',
+      });
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
-      const res = importJsonBackup(content);
-      setBackupFeedback(res);
+      void importJsonBackup(content).then((res) => {
+        setBackupFeedback(res);
+      });
     };
     reader.readAsText(file, 'utf-8');
     e.target.value = '';
@@ -114,10 +124,10 @@ export function SettingsView() {
     }
   };
 
-  const handleResetSeed = () => {
-    resetToSeedData();
+  const handleResetSeed = async () => {
+    await resetToSeedData();
     setConfirmReset(false);
-    setBackupFeedback({ ok: true, message: 'Örnek mağaza verileri geri yüklendi.' });
+    setBackupFeedback({ ok: true, message: 'Başlangıç demo verileri geri yüklendi.' });
   };
 
   return (
@@ -380,7 +390,9 @@ export function SettingsView() {
         ) : (
           <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 p-3 space-y-2">
             <p className="text-xs font-bold text-rose-800 dark:text-rose-200 text-center">
-              Yerel stok ve hareketler örnek Galaxy S26 verilerine sıfırlansın mı?
+              {cloudConfig.enabled
+                ? 'Yerel veriler ve bağlı Supabase mağaza stoğu başlangıç demo verilerine sıfırlansın mı?'
+                : 'Yerel stok ve hareketler başlangıç demo verilerine sıfırlansın mı?'}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -392,7 +404,7 @@ export function SettingsView() {
               </button>
               <button
                 type="button"
-                onClick={handleResetSeed}
+                onClick={() => void handleResetSeed()}
                 className="min-h-[42px] rounded-xl bg-rose-600 text-white text-xs font-extrabold"
               >
                 Evet, Sıfırla

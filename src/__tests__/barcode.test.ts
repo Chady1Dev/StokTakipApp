@@ -9,14 +9,20 @@ import {
 } from '../utils/barcode';
 import {
   MISSING_TABLE_TR_MESSAGE,
-  encodeConnectHash,
+  SyncServiceError,
   isMissingTableError,
+  isRetryableSyncError,
   isSecretSupabaseKey,
-  parseConnectHash,
 } from '../services/syncService';
 import { computeScanCropRect } from '../hooks/useBarcodeScanner';
-import { ALL_CATALOG_MODELS, SAMSUNG_MODEL_CATALOG } from '../data/samsungCatalog';
+import {
+  ALL_CATALOG_MODELS,
+  SAMSUNG_MODEL_CATALOG,
+  canonicalizeModelName,
+  canonicalizeStorage,
+} from '../data/samsungCatalog';
 import { inferSeriesFromModel } from '../utils/noteParser';
+import { validateBackupPayload } from '../utils/validation';
 
 describe('barcode utilities', () => {
   it('computes EAN-13 check digits and builds valid Samsung EAN-13 codes', () => {
@@ -96,12 +102,35 @@ describe('barcode utilities', () => {
   });
 });
 
+function makeSyntheticJwt(payload: Record<string, unknown>): string {
+  const b64url = (obj: Record<string, unknown>) =>
+    btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(payload)}.synthetic_sig`;
+}
+
 describe('syncService pure helpers', () => {
-  it('blocks sb_secret_ keys while allowing publishable keys', () => {
+  it('blocks sb_secret_ and service_role JWT keys while allowing publishable and anon keys', () => {
     expect(isSecretSupabaseKey('sb_secret_test_key')).toBe(true);
     expect(isSecretSupabaseKey('  sb_secret_trimmed  ')).toBe(true);
+    expect(isSecretSupabaseKey(makeSyntheticJwt({ role: 'service_role' }))).toBe(true);
+
     expect(isSecretSupabaseKey('sb_publishable_test_123')).toBe(false);
     expect(isSecretSupabaseKey('anon_public_key_sample')).toBe(false);
+    expect(isSecretSupabaseKey(makeSyntheticJwt({ role: 'anon' }))).toBe(false);
+  });
+
+  it('distinguishes permanent DB/business errors from transient network/retryable errors', () => {
+    expect(isRetryableSyncError({ code: '23505', message: 'duplicate key' })).toBe(false);
+    expect(isRetryableSyncError({ code: 'P0001', message: 'Yetersiz stok' })).toBe(false);
+    expect(isRetryableSyncError({ status: 403, message: 'Forbidden' })).toBe(false);
+    expect(isRetryableSyncError(new Error('Varyant bulunamadı'))).toBe(false);
+    expect(
+      isRetryableSyncError(new SyncServiceError('Kalıcı hata', { retryable: false }))
+    ).toBe(false);
+
+    expect(isRetryableSyncError(new Error('Failed to fetch'))).toBe(true);
+    expect(isRetryableSyncError({ status: 503, message: 'Service Unavailable' })).toBe(true);
+    expect(isRetryableSyncError({ status: 429, message: 'Too Many Requests' })).toBe(true);
   });
 
   it('detects missing Supabase schema / table errors', () => {
@@ -119,28 +148,53 @@ describe('syncService pure helpers', () => {
     );
     expect(isMissingTableError(null)).toBe(false);
   });
+});
 
-  it('encodes and parses #connect= deep-link hashes in a roundtrip', () => {
-    const hash = encodeConnectHash({
-      url: 'https://example.supabase.co/',
-      anonKey: 'sb_publishable_test_123',
-      storeCode: 'TEKNOSA-TEST-01',
-      enabled: true,
+describe('validation & catalog canonicalization', () => {
+  it('validates and sanitizes JSON backup payloads and rejects malformed or oversized inputs', () => {
+    const oversized = 'x'.repeat(2 * 1024 * 1024 + 10);
+    expect(validateBackupPayload(oversized)).toMatchObject({ ok: false });
+    expect(validateBackupPayload('{not-json')).toMatchObject({ ok: false });
+    expect(validateBackupPayload(JSON.stringify({ movements: [] }))).toMatchObject({
+      ok: false,
     });
+    expect(
+      validateBackupPayload(
+        JSON.stringify({
+          variants: [
+            {
+              id: 'v1',
+              model: 'galaxy s26 ultra',
+              storage: '512gb',
+              colorName: 'black',
+              quantity: -2,
+            },
+          ],
+        })
+      )
+    ).toMatchObject({ ok: false });
 
-    expect(hash.startsWith('#connect=')).toBe(true);
+    const validJson =
+      '{"variants":[{"id":"v1","series":"S Serisi","model":"galaxy s26 ultra","storage":"512gb","colorName":"siyah","quantity":5,"__proto__":{"polluted":true}}],"movements":[]}';
+    const validRes = validateBackupPayload(validJson);
+    expect(validRes.ok).toBe(true);
+    if (validRes.ok) {
+      expect(validRes.variants).toHaveLength(1);
+      expect(validRes.variants[0].model).toBe('Galaxy S26 Ultra');
+      expect(validRes.variants[0].storage).toBe('512 GB');
+      expect(validRes.variants[0].colorName).toBe('Siyah');
+      expect(validRes.variants[0].quantity).toBe(5);
+      expect(Object.prototype.hasOwnProperty.call(validRes.variants[0], '__proto__')).toBe(
+        false
+      );
+    }
+  });
 
-    const parsed = parseConnectHash(hash);
-    expect(parsed).toEqual({
-      url: 'https://example.supabase.co',
-      anonKey: 'sb_publishable_test_123',
-      storeCode: 'TEKNOSA-TEST-01',
-      enabled: true,
-    });
-
-    expect(parseConnectHash('')).toBeNull();
-    expect(parseConnectHash('#other=abc')).toBeNull();
-    expect(parseConnectHash('#connect=%%%')).toBeNull();
+  it('canonicalizes model names and storage capacities consistently', () => {
+    expect(canonicalizeModelName('s26 ultra')).toBe('Galaxy S26 Ultra');
+    expect(canonicalizeModelName('  note 20 ultra ')).toBe('Galaxy Note 20 Ultra');
+    expect(canonicalizeStorage('256gb')).toBe('256 GB');
+    expect(canonicalizeStorage('1tb')).toBe('1 TB');
   });
 });
 

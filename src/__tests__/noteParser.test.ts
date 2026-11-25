@@ -37,7 +37,7 @@ S26 Ultra 1 TB:
 
     expect(parsed).toHaveLength(13);
 
-    // Galaxy S26 FE (sayım girilmemiş renkler needsCount: true)
+    // Galaxy S26 FE (sayım girilmemiş renkler needsCount: true ve quantity: 0)
     expect(parsed).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -45,6 +45,7 @@ S26 Ultra 1 TB:
           model: 'Galaxy S26 FE',
           storage: '256 GB',
           colorName: 'Su Yeşili',
+          quantity: 0,
           needsCount: true,
         }),
         expect.objectContaining({
@@ -52,6 +53,7 @@ S26 Ultra 1 TB:
           model: 'Galaxy S26 FE',
           storage: '256 GB',
           colorName: 'Siyah',
+          quantity: 0,
           needsCount: true,
         }),
       ])
@@ -189,5 +191,25 @@ buz mavisi 7
     expect(inferSeriesFromModel('Galaxy S26 Ultra')).toBe('S Serisi');
     expect(inferSeriesFromModel('Galaxy Z Fold7')).toBe('Z Serisi');
     expect(inferSeriesFromModel('Galaxy A56 5G')).toBe('A Serisi');
+  });
+
+  it('parses Note 20 Ultra, rejects pure numeric color tokens, and deduplicates duplicate lines', () => {
+    const note = `
+Note 20 Ultra 256:
+3 siyah
+10
+siyah 5
+    `;
+
+    const parsed = parseStockNote(note);
+
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      series: 'Note Serisi',
+      model: 'Galaxy Note 20 Ultra',
+      storage: '256 GB',
+      colorName: 'Siyah',
+      quantity: 8,
+    });
   });
 });

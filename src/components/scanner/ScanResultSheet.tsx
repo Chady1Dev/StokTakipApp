@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ScanMode, StockVariant } from '../../types/inventory';
+import { sanitizeNonNegativeInt } from '../../utils/validation';
 
 export interface ScanResultSheetProps {
   variant: StockVariant;
@@ -414,8 +415,8 @@ export function ScanResultSheet({
                     inputMode="numeric"
                     value={restockQty}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setRestockQty(Number.isNaN(val) ? 1 : Math.max(1, Math.min(999, val)));
+                      const val = sanitizeNonNegativeInt(e.target.value, 1);
+                      setRestockQty(Math.max(1, Math.min(999, val)));
                     }}
                     aria-label="Eklenecek stok miktarı"
                     className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-center text-base font-extrabold tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#1B2438] dark:text-white"
