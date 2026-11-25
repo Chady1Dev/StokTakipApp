@@ -40,11 +40,25 @@ const STORAGE_KEYS = {
   variants: 'stok_variants_v1',
   movements: 'stok_movements_v1',
   staff: 'stok_staff_v1',
+  staffList: 'stok_staff_list_v1',
   theme: 'stok_theme_v1',
   sound: 'stok_sound_v1',
   cloudConfig: 'stok_cloud_config_v1',
   pendingOps: 'stok_pending_ops_v1',
 } as const;
+
+const DEFAULT_STAFF_LIST = ['Sefa', 'Gül'];
+
+function migrateLegacyStaffName(name: string): string {
+  const lower = name.trim().toLocaleLowerCase('tr-TR');
+  if (lower === 'mert') {
+    return 'Sefa';
+  }
+  if (lower === 'selin') {
+    return 'Gül';
+  }
+  return name.trim();
+}
 
 interface AdjustMeta {
   barcodeUsed?: string;
@@ -57,6 +71,7 @@ export interface InventoryContextValue {
   variants: StockVariant[];
   movements: StockMovement[];
   staffName: string;
+  staffList: string[];
   theme: ThemeMode;
   soundEnabled: boolean;
   cloudConfig: CloudConfig;
@@ -86,6 +101,7 @@ export interface InventoryContextValue {
     mode: 'merge' | 'replace'
   ) => Promise<{ added: number; updated: number }>;
   setStaffName: (name: string) => void;
+  addStaffMember: (name: string) => void;
   toggleTheme: () => void;
   toggleSound: () => void;
   connectCloud: (config: CloudConfig) => Promise<{ ok: boolean; error?: string }>;
@@ -139,9 +155,36 @@ function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovem
   const storedMovements = readStorageJson<StockMovement[]>(STORAGE_KEYS.movements);
 
   if (Array.isArray(storedVariants) && storedVariants.length > 0) {
+    let variantsChanged = false;
+    const migratedVariants = storedVariants.map((v) => {
+      const nextBy = migrateLegacyStaffName(v.updatedBy || 'Sefa') || 'Sefa';
+      if (nextBy !== v.updatedBy) {
+        variantsChanged = true;
+        return { ...v, updatedBy: nextBy };
+      }
+      return v;
+    });
+
+    let movementsChanged = false;
+    const migratedMovements = (Array.isArray(storedMovements) ? storedMovements : []).map((m) => {
+      const nextStaff = migrateLegacyStaffName(m.staffName || 'Sefa') || 'Sefa';
+      if (nextStaff !== m.staffName) {
+        movementsChanged = true;
+        return { ...m, staffName: nextStaff };
+      }
+      return m;
+    });
+
+    if (variantsChanged) {
+      writeStorageJson(STORAGE_KEYS.variants, migratedVariants);
+    }
+    if (movementsChanged) {
+      writeStorageJson(STORAGE_KEYS.movements, migratedMovements);
+    }
+
     return {
-      variants: storedVariants,
-      movements: Array.isArray(storedMovements) ? storedMovements : [],
+      variants: migratedVariants,
+      movements: migratedMovements,
     };
   }
 
@@ -154,10 +197,42 @@ function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovem
 function loadInitialStaff(): string {
   try {
     const stored = localStorage.getItem(STORAGE_KEYS.staff);
-    return stored && stored.trim() ? stored.trim() : 'Sefa';
+    const clean = stored && stored.trim() ? migrateLegacyStaffName(stored) : 'Sefa';
+    if (stored && clean !== stored.trim()) {
+      localStorage.setItem(STORAGE_KEYS.staff, clean);
+    }
+    return clean || 'Sefa';
   } catch {
     return 'Sefa';
   }
+}
+
+function loadInitialStaffList(): string[] {
+  const stored = readStorageJson<string[]>(STORAGE_KEYS.staffList);
+  if (Array.isArray(stored) && stored.length > 0) {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of stored) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const migrated = migrateLegacyStaffName(raw);
+      if (!migrated) {
+        continue;
+      }
+      const key = migrated.toLocaleLowerCase('tr-TR');
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(migrated);
+      }
+    }
+    if (unique.length > 0) {
+      writeStorageJson(STORAGE_KEYS.staffList, unique);
+      return unique;
+    }
+  }
+  writeStorageJson(STORAGE_KEYS.staffList, DEFAULT_STAFF_LIST);
+  return [...DEFAULT_STAFF_LIST];
 }
 
 function loadInitialTheme(): ThemeMode {
@@ -220,6 +295,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     initialDataRef.current.movements
   );
   const [staffName, setStaffNameState] = useState<string>(loadInitialStaff);
+  const [staffList, setStaffList] = useState<string[]>(loadInitialStaffList);
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(loadInitialSound);
   const [cloudConfig, setCloudConfig] = useState<CloudConfig>(initialCloudRef.current);
@@ -1078,7 +1154,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   );
 
   const setStaffName = useCallback((name: string) => {
-    const clean = name.trim() || 'Sefa';
+    const clean = migrateLegacyStaffName(name) || 'Sefa';
     setStaffNameState(clean);
     try {
       localStorage.setItem(STORAGE_KEYS.staff, clean);
@@ -1086,6 +1162,27 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       // Yoksay.
     }
   }, []);
+
+  const addStaffMember = useCallback(
+    (name: string) => {
+      const clean = migrateLegacyStaffName(name);
+      if (!clean) {
+        return;
+      }
+      setStaffList((prev) => {
+        const key = clean.toLocaleLowerCase('tr-TR');
+        const existing = prev.find((n) => n.toLocaleLowerCase('tr-TR') === key);
+        if (existing) {
+          return prev;
+        }
+        const next = [...prev, clean];
+        writeStorageJson(STORAGE_KEYS.staffList, next);
+        return next;
+      });
+      setStaffName(clean);
+    },
+    [setStaffName]
+  );
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
@@ -1248,6 +1345,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     variants,
     movements,
     staffName,
+    staffList,
     theme,
     soundEnabled,
     cloudConfig,
@@ -1266,6 +1364,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     deleteVariant,
     bulkImportVariants,
     setStaffName,
+    addStaffMember,
     toggleTheme,
     toggleSound,
     connectCloud,

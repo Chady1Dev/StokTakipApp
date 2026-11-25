@@ -150,10 +150,29 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     ).toBeInTheDocument();
     expect(within(imeiAlert).getByText('354812091234567')).toBeInTheDocument();
 
-    // 3. Tanımsız EAN -> BindBarcodeSheet açılır -> Yeni Ürün Oluştur -> envantere eklenir
+    // 3. Tanımsız EAN -> BindBarcodeSheet açılır -> Mevcut Ürüne Bağla akordiyon + renk/GB sıralama -> Yeni Ürün Oluştur
     fireEvent.click(screen.getByRole('button', { name: /Yeni Kutu \(Tanımsız EAN\)/i }));
 
     const bindDialog = await screen.findByRole('dialog', { name: 'Barkod bağlama' });
+
+    // Akordiyonlar varsayılan olarak kapalı olmalı
+    const feAccordionBtn = within(bindDialog).getByRole('button', { name: /Galaxy S26 FE/i });
+    expect(feAccordionBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(feAccordionBtn);
+    expect(feAccordionBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Galaxy S26 FE içinde aynı renkler bir arada, düşük GB'tan yüksek GB'a sıralı olmalı
+    const feBindButtons = within(bindDialog).getAllByRole('button', {
+      name: /Galaxy S26 FE .* barkod bağla/i,
+    });
+    expect(feBindButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
+      'Galaxy S26 FE Açık Mavi 256 GB barkod bağla',
+      'Galaxy S26 FE Siyah 128 GB barkod bağla',
+      'Galaxy S26 FE Siyah 256 GB barkod bağla',
+      'Galaxy S26 FE Su Yeşili 128 GB barkod bağla',
+      'Galaxy S26 FE Su Yeşili 256 GB barkod bağla',
+    ]);
+
     fireEvent.click(within(bindDialog).getByRole('button', { name: /Yeni Ürün Oluştur/i }));
 
     fireEvent.change(within(bindDialog).getByLabelText('Model'), {
@@ -208,5 +227,31 @@ describe('Inventory & Barcode Scanner integration flows', () => {
 
     fireEvent.click(within(deepLinkDialog).getByRole('button', { name: 'İptal' }));
     expect(screen.queryByRole('dialog', { name: '2. Cihaz Bağlantısı' })).not.toBeInTheDocument();
+  });
+
+  it('shows "Teknosa" header, restricts cloud settings edit access, and allows adding a new staff member via "Yeni" modal', () => {
+    render(<App />);
+
+    expect(screen.getByText('Teknosa')).toBeInTheDocument();
+    expect(screen.queryByText('Teknosa Stand')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+
+    expect(screen.getByRole('button', { name: 'Sefa' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Gül' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mert' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Selin' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Bulut Ayarlarını Aç/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Yeni/i }));
+
+    const addStaffDialog = screen.getByRole('dialog', { name: 'Yeni danışman ekle' });
+    fireEvent.change(within(addStaffDialog).getByLabelText('İsim'), {
+      target: { value: 'Deniz' },
+    });
+    fireEvent.click(within(addStaffDialog).getByRole('button', { name: 'Ekle' }));
+
+    expect(screen.queryByRole('dialog', { name: 'Yeni danışman ekle' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deniz' })).toBeInTheDocument();
   });
 });

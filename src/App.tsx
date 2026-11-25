@@ -11,13 +11,13 @@ import { AddVariantSheet } from './components/inventory/AddVariantSheet';
 import { MovementsView } from './components/history/MovementsView';
 import { ReportsView } from './components/reports/ReportsView';
 import { SettingsView } from './components/settings/SettingsView';
-import { CloudSyncSheet } from './components/settings/CloudSyncSheet';
 import { ScannerModal } from './components/scanner/ScannerModal';
 
 function DeepLinkOnboardingModal() {
   const {
     pendingDeepLink,
     staffName,
+    staffList,
     setStaffName,
     connectCloud,
     dismissDeepLink,
@@ -35,7 +35,7 @@ function DeepLinkOnboardingModal() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const cleanName = nameInput.trim() || 'Selin';
+    const cleanName = nameInput.trim() || 'Gül';
     setSubmitting(true);
     setError(null);
     setStaffName(cleanName);
@@ -90,8 +90,8 @@ function DeepLinkOnboardingModal() {
         </p>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-          <div className="flex gap-2">
-            {['Gül', 'Sefa'].map((preset) => {
+          <div className="flex flex-wrap gap-2">
+            {staffList.map((preset) => {
               const active = nameInput.trim().toLowerCase() === preset.toLowerCase();
               return (
                 <button
@@ -164,7 +164,6 @@ function AppShell() {
   const [bindTargetVariant, setBindTargetVariant] = useState<StockVariant | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<StockVariant | null>(null);
   const [addVariantOpen, setAddVariantOpen] = useState(false);
-  const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
 
   const handleOpenGeneralScanner = () => {
     setBindTargetVariant(null);
@@ -185,10 +184,7 @@ function AppShell() {
   return (
     <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 overflow-x-hidden">
       <div className="max-w-md mx-auto min-h-screen flex flex-col relative">
-        <Header
-          onOpenSyncSheet={() => setCloudSyncOpen(true)}
-          onOpenSettingsTab={() => setActiveTab('settings')}
-        />
+        <Header onOpenSettingsTab={() => setActiveTab('settings')} />
 
         <main className="flex-1 px-4 pt-3 pb-28">
           {activeTab === 'stock' && (
@@ -200,9 +196,7 @@ function AppShell() {
           )}
           {activeTab === 'movements' && <MovementsView />}
           {activeTab === 'reports' && <ReportsView />}
-          {activeTab === 'settings' && (
-            <SettingsView onOpenCloudSync={() => setCloudSyncOpen(true)} />
-          )}
+          {activeTab === 'settings' && <SettingsView />}
         </main>
 
         <UndoToast />
@@ -229,11 +223,6 @@ function AppShell() {
       <AddVariantSheet
         isOpen={addVariantOpen}
         onClose={() => setAddVariantOpen(false)}
-      />
-
-      <CloudSyncSheet
-        isOpen={cloudSyncOpen}
-        onClose={() => setCloudSyncOpen(false)}
       />
 
       <DeepLinkOnboardingModal />

@@ -2,11 +2,10 @@ import { Loader2, Moon, Smartphone, Sun } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
 
 export interface HeaderProps {
-  onOpenSyncSheet: () => void;
   onOpenSettingsTab: () => void;
 }
 
-export function Header({ onOpenSyncSheet, onOpenSettingsTab }: HeaderProps) {
+export function Header({ onOpenSettingsTab }: HeaderProps) {
   const { staffName, theme, syncStatus, toggleTheme } = useInventory();
 
   const staffInitial = (staffName.trim().charAt(0) || 'M').toLocaleUpperCase('tr-TR');
@@ -26,18 +25,17 @@ export function Header({ onOpenSyncSheet, onOpenSettingsTab }: HeaderProps) {
               Samsung Stok
             </h1>
             <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate leading-tight">
-              Teknosa Stand
+              Teknosa
             </p>
           </div>
         </div>
 
         {/* Sağ: Canlı Senkronizasyon + Danışman + Tema */}
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenSyncSheet}
-            aria-label="Bulut senkronizasyon durumunu aç"
-            className="min-h-[40px] px-2 rounded-full bg-white dark:bg-[#131A2A] border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 active:scale-95 transition-transform"
+          <div
+            role="status"
+            aria-label="Senkronizasyon durumu"
+            className="min-h-[40px] px-2 rounded-full bg-white dark:bg-[#131A2A] border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 select-none"
           >
             {syncStatus.mode === 'cloud' ? (
               syncStatus.state === 'synced' ? (
@@ -73,7 +71,7 @@ export function Header({ onOpenSyncSheet, onOpenSettingsTab }: HeaderProps) {
                 <span className="text-slate-600 dark:text-slate-300 font-semibold">Yerel</span>
               </>
             )}
-          </button>
+          </div>
 
           <button
             type="button"

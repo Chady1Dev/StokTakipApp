@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Barcode,
+  ChevronDown,
   Link2,
   Minus,
   Plus,
@@ -47,6 +48,32 @@ const MODEL_SUGGESTIONS: Array<{ label: string; series: SeriesName }> = [
 
 const STORAGE_OPTIONS = ['128 GB', '256 GB', '512 GB', '1 TB'] as const;
 
+const MODEL_PRIORITY: string[] = [
+  'Galaxy S26 Ultra',
+  'Galaxy S26+',
+  'Galaxy S26',
+  'Galaxy S26 FE',
+  'Galaxy Z Fold7',
+  'Galaxy Z Flip7',
+  'Galaxy A56 5G',
+  'Galaxy A36 5G',
+];
+
+function getModelRank(model: string): number {
+  const norm = normalizeTurkish(model);
+  const idx = MODEL_PRIORITY.findIndex((m) => normalizeTurkish(m) === norm);
+  return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
+}
+
+function parseStorageToGb(storage: string): number {
+  const match = storage.match(/(\d+)\s*(tb|gb)/i);
+  if (!match) {
+    return 999999;
+  }
+  const value = Number.parseInt(match[1], 10);
+  return match[2].toUpperCase() === 'TB' ? value * 1024 : value;
+}
+
 export function BindBarcodeSheet({
   barcode,
   initialTab = 'existing',
@@ -59,6 +86,7 @@ export function BindBarcodeSheet({
 }: BindBarcodeSheetProps) {
   const [activeTab, setActiveTab] = useState<'existing' | 'new'>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
+  const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
   const [bindingId, setBindingId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -101,6 +129,96 @@ export function BindBarcodeSheet({
       return 0;
     });
   }, [variants, searchQuery, preselectedVariant]);
+
+  const groupedAccordions = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        model: string;
+        series: SeriesName;
+        items: StockVariant[];
+      }
+    >();
+
+    for (const v of filteredVariants) {
+      const existing = map.get(v.model);
+      if (existing) {
+        existing.items.push(v);
+      } else {
+        map.set(v.model, { model: v.model, series: v.series, items: [v] });
+      }
+    }
+
+    return Array.from(map.values())
+      .map((group) => {
+        // Öncelik: Aynı renk bir arada, renk içinde düşük GB -> yüksek GB
+        const sortedItems = [...group.items].sort((a, b) => {
+          const colorDiff = a.colorName.localeCompare(b.colorName, 'tr');
+          if (colorDiff !== 0) {
+            return colorDiff;
+          }
+          const storageDiff = parseStorageToGb(a.storage) - parseStorageToGb(b.storage);
+          if (storageDiff !== 0) {
+            return storageDiff;
+          }
+          return a.id.localeCompare(b.id);
+        });
+
+        // Renk gruplarını oluştur
+        const colorGroups: Array<{
+          colorName: string;
+          colorHex: string;
+          variants: StockVariant[];
+        }> = [];
+        for (const item of sortedItems) {
+          const last = colorGroups[colorGroups.length - 1];
+          if (
+            last &&
+            last.colorName.toLocaleLowerCase('tr-TR') ===
+              item.colorName.toLocaleLowerCase('tr-TR')
+          ) {
+            last.variants.push(item);
+          } else {
+            colorGroups.push({
+              colorName: item.colorName,
+              colorHex: item.colorHex,
+              variants: [item],
+            });
+          }
+        }
+
+        const totalUnits = sortedItems.reduce((sum, item) => sum + item.quantity, 0);
+        const containsPreselected = Boolean(
+          preselectedVariant && sortedItems.some((item) => item.id === preselectedVariant.id)
+        );
+
+        return {
+          model: group.model,
+          series: group.series,
+          totalVariants: sortedItems.length,
+          totalUnits,
+          colorGroups,
+          containsPreselected,
+        };
+      })
+      .sort((a, b) => {
+        if (a.containsPreselected && !b.containsPreselected) return -1;
+        if (!a.containsPreselected && b.containsPreselected) return 1;
+        const rankA = getModelRank(a.model);
+        const rankB = getModelRank(b.model);
+        if (rankA !== rankB) {
+          return rankA - rankB;
+        }
+        return a.model.localeCompare(b.model, 'tr');
+      });
+  }, [filteredVariants, preselectedVariant]);
+
+  const toggleModelAccordion = (modelName: string) => {
+    setExpandedModels((prev) => ({
+      ...prev,
+      [modelName]: !prev[modelName],
+    }));
+  };
 
   const effectiveColorHex = customHexOverride ?? resolveColorHex(colorName);
 
@@ -272,7 +390,7 @@ export function BindBarcodeSheet({
                 />
               </div>
 
-              {filteredVariants.length === 0 ? (
+              {groupedAccordions.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center dark:border-slate-700">
                   <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
                     Eşleşen mevcut ürün bulunamadı.
@@ -291,50 +409,112 @@ export function BindBarcodeSheet({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {filteredVariants.map((variant) => {
-                    const isPreselected = preselectedVariant?.id === variant.id;
-                    const isRowBusy = bindingId === variant.id;
+                  {groupedAccordions.map((group) => {
+                    const isSearching = searchQuery.trim().length > 0;
+                    const isExpanded =
+                      isSearching ||
+                      Boolean(expandedModels[group.model]) ||
+                      (group.containsPreselected && expandedModels[group.model] !== false);
 
                     return (
                       <div
-                        key={variant.id}
-                        className={`flex items-center justify-between gap-3 rounded-2xl border p-3 transition ${
-                          isPreselected
-                            ? 'border-[#1428A0]/40 bg-[#1428A0]/5 dark:border-blue-500/40 dark:bg-blue-500/10'
-                            : 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#1B2438]'
-                        }`}
+                        key={group.model}
+                        className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#1B2438]"
                       >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span
-                            className="h-4 w-4 shrink-0 rounded-full border border-black/15 dark:border-white/25"
-                            style={{ backgroundColor: variant.colorHex }}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                                {variant.model}
-                              </p>
-                              <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
-                                {variant.storage}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                              {variant.colorName} •{' '}
-                              <span className="font-semibold tabular-nums">
-                                {variant.quantity} adet
-                              </span>
-                            </p>
-                          </div>
-                        </div>
-
                         <button
                           type="button"
-                          disabled={bindingId !== null || isCreating}
-                          onClick={() => void handleBindClick(variant)}
-                          className="min-h-[40px] shrink-0 rounded-xl bg-[#1428A0] px-3.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#0F1F80] disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 active:scale-95"
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleModelAccordion(group.model)}
+                          className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left transition hover:bg-slate-100/80 dark:hover:bg-slate-800/70"
                         >
-                          {isRowBusy ? 'Bağlanıyor...' : 'Bağla'}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-sm font-extrabold text-slate-900 dark:text-white">
+                                {group.model}
+                              </span>
+                              <span className="rounded-md bg-[#E8ECFA] px-1.5 py-0.5 text-[10px] font-bold text-[#1428A0] dark:bg-blue-500/20 dark:text-blue-300">
+                                {group.series}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                              {group.colorGroups.length} renk • {group.totalVariants} seçenek •{' '}
+                              {group.totalUnits} adet
+                            </p>
+                          </div>
+
+                          <ChevronDown
+                            className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-200 dark:text-slate-400 ${
+                              isExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
                         </button>
+
+                        {isExpanded && (
+                          <div className="space-y-2 border-t border-slate-200/80 bg-white/80 p-2.5 dark:border-slate-700/80 dark:bg-[#131A2A]/70">
+                            {group.colorGroups.map((colorGroup) => (
+                              <div
+                                key={`${group.model}-${colorGroup.colorName}`}
+                                className="overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-[#1B2438]/70"
+                              >
+                                <div className="flex items-center gap-2 border-b border-slate-200/70 bg-slate-100/70 px-3 py-1.5 dark:border-slate-700/70 dark:bg-slate-800/50">
+                                  <span
+                                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15 dark:border-white/25"
+                                    style={{ backgroundColor: colorGroup.colorHex }}
+                                  />
+                                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                                    {colorGroup.colorName}
+                                  </span>
+                                </div>
+
+                                <div className="divide-y divide-slate-200/60 dark:divide-slate-800">
+                                  {colorGroup.variants.map((variant) => {
+                                    const isPreselected =
+                                      preselectedVariant?.id === variant.id;
+                                    const isRowBusy = bindingId === variant.id;
+
+                                    return (
+                                      <div
+                                        key={variant.id}
+                                        className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                                          isPreselected
+                                            ? 'bg-[#1428A0]/5 dark:bg-blue-500/10'
+                                            : ''
+                                        }`}
+                                      >
+                                        <div className="flex min-w-0 items-center gap-2">
+                                          <span className="rounded-md bg-white px-2 py-0.5 text-xs font-extrabold text-slate-800 shadow-2xs ring-1 ring-slate-200/80 dark:bg-slate-800 dark:text-slate-100 dark:ring-slate-700">
+                                            {variant.storage}
+                                          </span>
+                                          <span
+                                            className={`text-xs font-bold tabular-nums ${
+                                              variant.quantity === 0
+                                                ? 'text-rose-600 dark:text-rose-400'
+                                                : variant.quantity <= variant.minStock
+                                                  ? 'text-amber-700 dark:text-amber-300'
+                                                  : 'text-slate-600 dark:text-slate-300'
+                                            }`}
+                                          >
+                                            {variant.quantity} adet
+                                          </span>
+                                        </div>
+
+                                        <button
+                                          type="button"
+                                          disabled={bindingId !== null || isCreating}
+                                          onClick={() => void handleBindClick(variant)}
+                                          aria-label={`${variant.model} ${variant.colorName} ${variant.storage} barkod bağla`}
+                                          className="min-h-[36px] shrink-0 rounded-xl bg-[#1428A0] px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#0F1F80] disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500 active:scale-95"
+                                        >
+                                          {isRowBusy ? 'Bağlanıyor...' : 'Bağla'}
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
