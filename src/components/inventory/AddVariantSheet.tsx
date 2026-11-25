@@ -19,7 +19,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
   const { addVariant } = useInventory();
 
   const [series, setSeries] = useState<SeriesName>('S Serisi');
-  const [model, setModel] = useState('Galaxy S26');
+  const [model, setModel] = useState('');
   const [storage, setStorage] = useState('256 GB');
   const [colorName, setColorName] = useState('Siyah');
   const [skuCode, setSkuCode] = useState('');
@@ -32,7 +32,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
   useEffect(() => {
     if (isOpen) {
       setSeries('S Serisi');
-      setModel('Galaxy S26');
+      setModel('');
       setStorage('256 GB');
       setColorName('Siyah');
       setSkuCode('');
@@ -74,12 +74,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
 
   const handleSelectSeries = (nextSeries: SeriesName) => {
     setSeries(nextSeries);
-    const picks = SAMSUNG_MODEL_CATALOG[nextSeries];
-    if (picks && picks.length > 0) {
-      setModel(picks[0]);
-    } else {
-      setModel('');
-    }
+    setModel('');
   };
 
   const handleModelChange = (val: string) => {
