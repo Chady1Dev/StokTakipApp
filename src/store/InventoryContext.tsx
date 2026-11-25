@@ -66,6 +66,7 @@ const STORAGE_KEYS = {
   sound: 'stok_sound_v1',
   cloudConfig: 'stok_cloud_config_v1',
   pendingOps: 'stok_pending_ops_v1',
+  authUser: 'stok_auth_user_v1',
 } as const;
 
 const DEFAULT_STAFF_LIST = ['Sefa', 'Gül'];
@@ -331,10 +332,31 @@ function loadInitialCloudConfig(): CloudConfig {
   return envDefaults;
 }
 
+function loadCachedAuthUser(): CloudAuthUser | null {
+  const stored = readStorageJson<unknown>(STORAGE_KEYS.authUser);
+  if (
+    stored &&
+    typeof stored === 'object' &&
+    !Array.isArray(stored) &&
+    typeof (stored as Record<string, unknown>).id === 'string' &&
+    typeof (stored as Record<string, unknown>).email === 'string'
+  ) {
+    const id = ((stored as Record<string, unknown>).id as string).trim();
+    const email = ((stored as Record<string, unknown>).email as string).trim();
+    if (id && email) {
+      return { id, email };
+    }
+  }
+  return null;
+}
+
 export function InventoryProvider({ children }: { children: ReactNode }) {
   const clientIdRef = useRef<string>(generateUuid());
   const initialDataRef = useRef(loadInitialDataset());
   const initialCloudRef = useRef<CloudConfig>(loadInitialCloudConfig());
+  const initialAuthRef = useRef<CloudAuthUser | null>(
+    initialCloudRef.current.enabled ? loadCachedAuthUser() : null
+  );
 
   const [variants, setVariants] = useState<StockVariant[]>(initialDataRef.current.variants);
   const [movements, setMovements] = useState<StockMovement[]>(
@@ -350,8 +372,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     return Array.isArray(raw) ? raw : [];
   });
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
-  const [authUser, setAuthUser] = useState<CloudAuthUser | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(() => initialCloudRef.current.enabled);
+  const [authUser, setAuthUser] = useState<CloudAuthUser | null>(initialAuthRef.current);
+  const [authLoading, setAuthLoading] = useState<boolean>(
+    () => initialCloudRef.current.enabled && !initialAuthRef.current
+  );
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
     const raw = readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps);
@@ -640,44 +664,81 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
-    setAuthLoading(true);
+    const cachedUser = loadCachedAuthUser();
+    if (!cachedUser) {
+      setAuthLoading(true);
+    }
 
-    const applyAuthenticatedUser = (user: CloudAuthUser | null) => {
+    const persistAndApplyUser = (user: CloudAuthUser) => {
+      writeStorageJson(STORAGE_KEYS.authUser, user);
       setAuthUser(user);
-      if (user?.email) {
+      if (user.email) {
         const resolved = resolveStaffNameFromEmail(user.email, staffListRef.current);
         addStaffMemberRef.current(resolved);
       }
     };
 
-    const unsubscribeAuth = subscribeToAuthChanges(cloudConfig, (user) => {
-      if (cancelled) {
-        return;
-      }
-      applyAuthenticatedUser(user);
-      setAuthLoading(false);
-    });
-
-    void (async () => {
+    const clearSessionUser = () => {
       try {
-        const sessionUser = await getCloudSession(cloudConfig);
-        if (!cancelled) {
-          applyAuthenticatedUser(sessionUser);
+        localStorage.removeItem(STORAGE_KEYS.authUser);
+      } catch {
+        // Yoksay.
+      }
+      setAuthUser(null);
+    };
+
+    const checkSession = async () => {
+      try {
+        const res = await getCloudSession(cloudConfig);
+        if (cancelled) {
+          return;
+        }
+        if (res.user) {
+          persistAndApplyUser(res.user);
+        } else if (!res.retryableError) {
+          clearSessionUser();
         }
       } catch {
-        if (!cancelled) {
-          setAuthUser(null);
+        if (!cancelled && (typeof navigator === 'undefined' || navigator.onLine)) {
+          clearSessionUser();
         }
       } finally {
         if (!cancelled) {
           setAuthLoading(false);
         }
       }
-    })();
+    };
+
+    const unsubscribeAuth = subscribeToAuthChanges(cloudConfig, (event, user) => {
+      if (cancelled) {
+        return;
+      }
+      if (user) {
+        persistAndApplyUser(user);
+        setAuthLoading(false);
+        return;
+      }
+      if (event === 'SIGNED_OUT') {
+        clearSessionUser();
+        setAuthLoading(false);
+      }
+    });
+
+    void checkSession();
+
+    const handleOnlineAuthRefresh = () => {
+      void checkSession();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnlineAuthRefresh);
+    }
 
     return () => {
       cancelled = true;
       unsubscribeAuth();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnlineAuthRefresh);
+      }
     };
   }, [cloudConfig]);
 
@@ -1897,6 +1958,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         return res;
       }
 
+      writeStorageJson(STORAGE_KEYS.authUser, res.user);
       setAuthUser(res.user);
       if (res.user.email) {
         const resolved = resolveStaffNameFromEmail(res.user.email, staffListRef.current);
@@ -1923,6 +1985,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }
 
     try {
+      localStorage.removeItem(STORAGE_KEYS.authUser);
       localStorage.removeItem(STORAGE_KEYS.variants);
       localStorage.removeItem(STORAGE_KEYS.movements);
     } catch {
