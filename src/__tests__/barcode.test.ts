@@ -14,6 +14,7 @@ import {
   isSecretSupabaseKey,
   parseConnectHash,
 } from '../services/syncService';
+import { computeScanCropRect } from '../hooks/useBarcodeScanner';
 
 describe('barcode utilities', () => {
   it('computes EAN-13 check digits and builds valid Samsung EAN-13 codes', () => {
@@ -138,5 +139,47 @@ describe('syncService pure helpers', () => {
     expect(parseConnectHash('')).toBeNull();
     expect(parseConnectHash('#other=abc')).toBeNull();
     expect(parseConnectHash('#connect=%%%')).toBeNull();
+  });
+});
+
+describe('computeScanCropRect (ROI +20% padding)', () => {
+  it('maps viewfinder rect over object-cover video and expands by +20% with clamping', () => {
+    // Video 1280x720, ekranda 400x400 kare (scale = max(400/1280, 400/720) = 400/720)
+    // Ortadaki 180x90 kutu -> video koordinatlarında yaklaşık 324x162 boyutunda olmalı; +%20 -> ~389x194
+    const crop = computeScanCropRect(
+      1280,
+      720,
+      { left: 0, top: 0, width: 400, height: 400 },
+      { left: 110, top: 155, width: 180, height: 90 },
+      0.2
+    );
+
+    expect(crop.sx).toBeGreaterThanOrEqual(0);
+    expect(crop.sy).toBeGreaterThanOrEqual(0);
+    expect(crop.sx + crop.sw).toBeLessThanOrEqual(1280);
+    expect(crop.sy + crop.sh).toBeLessThanOrEqual(720);
+    expect(crop.sw).toBe(390);
+    expect(crop.sh).toBe(196);
+    // Merkezin 1280x720 ortasında kaldığını doğrula
+    expect(Math.abs(crop.sx + crop.sw / 2 - 640)).toBeLessThanOrEqual(2);
+    expect(Math.abs(crop.sy + crop.sh / 2 - 360)).toBeLessThanOrEqual(2);
+  });
+
+  it('clamps to video boundaries and falls back cleanly when frameRect is null', () => {
+    const edgeCrop = computeScanCropRect(
+      1000,
+      500,
+      { left: 0, top: 0, width: 1000, height: 500 },
+      { left: 0, top: 0, width: 1000, height: 500 },
+      0.2
+    );
+    expect(edgeCrop).toEqual({ sx: 0, sy: 0, sw: 1000, sh: 500 });
+
+    const fallbackCrop = computeScanCropRect(1000, 1000, null, null, 0.2);
+    // 72% * 1.2 = 86.4% -> 864px wide; 38% * 1.2 = 45.6% -> 456px high
+    expect(fallbackCrop.sw).toBe(864);
+    expect(fallbackCrop.sh).toBe(456);
+    expect(fallbackCrop.sx).toBe(68);
+    expect(fallbackCrop.sy).toBe(272);
   });
 });

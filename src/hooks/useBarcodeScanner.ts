@@ -4,9 +4,25 @@ import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 
 export type ScannerEngine = 'native' | 'zxing' | null;
 
+export interface RectLike {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface CropRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+}
+
 export interface UseBarcodeScannerOptions {
   enabled: boolean;
   onDetect: (code: string) => void;
+  viewfinderRef?: RefObject<HTMLElement | null>;
+  paddingRatio?: number;
 }
 
 export interface UseBarcodeScannerResult {
@@ -26,7 +42,68 @@ interface DetectedBarcodeItem {
 }
 
 interface BarcodeDetectorLike {
-  detect: (source: HTMLVideoElement) => Promise<DetectedBarcodeItem[]>;
+  detect: (source: HTMLVideoElement | HTMLCanvasElement) => Promise<DetectedBarcodeItem[]>;
+}
+
+/**
+ * CSS `object-cover` kullanan video öğesi içindeki vizör dikdörtgenini ham video
+ * piksel koordinatlarına çevirir ve her kenarı `paddingRatio` oranında (+%20) genişletir.
+ */
+export function computeScanCropRect(
+  videoWidth: number,
+  videoHeight: number,
+  videoRect: RectLike | null,
+  frameRect: RectLike | null,
+  paddingRatio = 0.2
+): CropRect {
+  const safeW = Math.max(1, Math.floor(videoWidth));
+  const safeH = Math.max(1, Math.floor(videoHeight));
+  const safePadding = Math.max(0, paddingRatio);
+
+  let rawSx: number;
+  let rawSy: number;
+  let rawSw: number;
+  let rawSh: number;
+
+  if (
+    videoRect &&
+    frameRect &&
+    videoRect.width > 0 &&
+    videoRect.height > 0 &&
+    frameRect.width > 0 &&
+    frameRect.height > 0
+  ) {
+    const scale = Math.max(videoRect.width / safeW, videoRect.height / safeH);
+    const renderedW = safeW * scale;
+    const renderedH = safeH * scale;
+    const offsetX = (renderedW - videoRect.width) / 2;
+    const offsetY = (renderedH - videoRect.height) / 2;
+
+    rawSx = (frameRect.left - videoRect.left + offsetX) / scale;
+    rawSy = (frameRect.top - videoRect.top + offsetY) / scale;
+    rawSw = frameRect.width / scale;
+    rawSh = frameRect.height / scale;
+  } else {
+    rawSw = safeW * 0.72;
+    rawSh = safeH * 0.38;
+    rawSx = (safeW - rawSw) / 2;
+    rawSy = (safeH - rawSh) / 2;
+  }
+
+  const padW = rawSw * (safePadding / 2);
+  const padH = rawSh * (safePadding / 2);
+
+  const left = Math.max(0, Math.floor(rawSx - padW));
+  const top = Math.max(0, Math.floor(rawSy - padH));
+  const right = Math.min(safeW, Math.ceil(rawSx + rawSw + padW));
+  const bottom = Math.min(safeH, Math.ceil(rawSy + rawSh + padH));
+
+  return {
+    sx: left,
+    sy: top,
+    sw: Math.max(1, right - left),
+    sh: Math.max(1, bottom - top),
+  };
 }
 
 interface BarcodeDetectorConstructor {
@@ -110,15 +187,22 @@ async function createNativeDetector(): Promise<BarcodeDetectorLike | null> {
 export function useBarcodeScanner({
   enabled,
   onDetect,
+  viewfinderRef,
+  paddingRatio = 0.2,
 }: UseBarcodeScannerOptions): UseBarcodeScannerResult {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const onDetectRef = useRef(onDetect);
   onDetectRef.current = onDetect;
+  const viewfinderRefProp = useRef(viewfinderRef);
+  viewfinderRefProp.current = viewfinderRef;
+  const paddingRatioRef = useRef(paddingRatio);
+  paddingRatioRef.current = paddingRatio;
 
   const streamRef = useRef<MediaStream | null>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const cropCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastDetectedAtRef = useRef<Map<string, number>>(new Map());
   const torchOnRef = useRef(false);
 
@@ -302,6 +386,43 @@ export function useBarcodeScanner({
         return;
       }
 
+      const drawCroppedFrame = (): HTMLCanvasElement | null => {
+        if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+          return null;
+        }
+        const videoRect = video.getBoundingClientRect();
+        const frameEl = viewfinderRefProp.current?.current ?? null;
+        const frameRect = frameEl ? frameEl.getBoundingClientRect() : null;
+        const crop = computeScanCropRect(
+          video.videoWidth,
+          video.videoHeight,
+          videoRect,
+          frameRect,
+          paddingRatioRef.current
+        );
+
+        let canvas = cropCanvasRef.current;
+        if (!canvas && typeof document !== 'undefined') {
+          canvas = document.createElement('canvas');
+          cropCanvasRef.current = canvas;
+        }
+        if (!canvas) {
+          return null;
+        }
+
+        if (canvas.width !== crop.sw || canvas.height !== crop.sh) {
+          canvas.width = crop.sw;
+          canvas.height = crop.sh;
+        }
+
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          return null;
+        }
+        ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, crop.sw, crop.sh);
+        return canvas;
+      };
+
       const startZxingFallback = async () => {
         if (cancelled) {
           return;
@@ -317,34 +438,39 @@ export function useBarcodeScanner({
           ]);
           hints.set(DecodeHintType.TRY_HARDER, true);
 
-          const reader = new BrowserMultiFormatReader(hints, {
-            delayBetweenScanAttempts: 120,
-            delayBetweenScanSuccess: 300,
-          });
-
-          const controls = await reader.decodeFromStream(stream, video, (result) => {
-            if (cancelled || !result) {
-              return;
-            }
-            const text = result.getText()?.trim();
-            if (text) {
-              emitDetection(text);
-            }
-          });
-
-          if (cancelled) {
-            try {
-              controls.stop();
-            } catch {
-              // Yoksay.
-            }
-            cleanupResources();
-            return;
-          }
-
-          controlsRef.current = controls;
+          const reader = new BrowserMultiFormatReader(hints);
           setEngine('zxing');
           setIsStarting(false);
+
+          let lastFrameCheck = 0;
+          const zxingLoop = (timestamp: number) => {
+            if (cancelled) {
+              return;
+            }
+            rafIdRef.current = window.requestAnimationFrame(zxingLoop);
+
+            if (timestamp - lastFrameCheck < 120) {
+              return;
+            }
+            lastFrameCheck = timestamp;
+
+            const cropCanvas = drawCroppedFrame();
+            if (!cropCanvas) {
+              return;
+            }
+
+            try {
+              const result = reader.decodeFromCanvas(cropCanvas);
+              const text = result.getText()?.trim();
+              if (text) {
+                emitDetection(text);
+              }
+            } catch {
+              // Vizör alanında henüz barkod yok (NotFoundException normaldir).
+            }
+          };
+
+          rafIdRef.current = window.requestAnimationFrame(zxingLoop);
         } catch (err) {
           cleanupResources();
           if (!cancelled) {
@@ -377,7 +503,8 @@ export function useBarcodeScanner({
           if (isDetecting || timestamp - lastFrameCheck < 90) {
             return;
           }
-          if (video.readyState < 2 || video.videoWidth === 0) {
+          const cropCanvas = drawCroppedFrame();
+          if (!cropCanvas) {
             return;
           }
 
@@ -385,7 +512,7 @@ export function useBarcodeScanner({
           lastFrameCheck = timestamp;
 
           nativeDetector
-            .detect(video)
+            .detect(cropCanvas)
             .then((detected) => {
               if (cancelled || !Array.isArray(detected) || detected.length === 0) {
                 return;

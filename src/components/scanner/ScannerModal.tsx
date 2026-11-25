@@ -99,6 +99,7 @@ export function ScannerModal({
 
   const bannerTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const viewfinderRef = useRef<HTMLDivElement | null>(null);
 
   const clearTimers = useCallback(() => {
     if (bannerTimerRef.current !== null) {
@@ -346,6 +347,8 @@ export function ScannerModal({
   } = useBarcodeScanner({
     enabled: isOpen,
     onDetect: handleCameraDetect,
+    viewfinderRef,
+    paddingRatio: 0.2,
   });
 
   // Escape tuşu desteği
@@ -698,7 +701,10 @@ export function ScannerModal({
         {/* Merkez Vizör Çerçevesi */}
         {!cameraError && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6">
-            <div className="relative h-48 w-full max-w-xs sm:h-56 sm:max-w-sm rounded-2xl">
+            <div
+              ref={viewfinderRef}
+              className="relative h-48 w-full max-w-xs sm:h-56 sm:max-w-sm rounded-2xl shadow-[0_0_0_9999px_rgba(2,6,23,0.55)]"
+            >
               {/* Parlayan Köşe Çizgileri */}
               <span
                 className={`absolute left-0 top-0 h-9 w-9 rounded-tl-2xl border-l-4 border-t-4 ${cornerBorderClass}`}
@@ -720,14 +726,14 @@ export function ScannerModal({
               />
             </div>
 
-            <p className="mt-4 rounded-full bg-slate-950/75 px-3.5 py-1.5 text-center text-xs font-semibold text-slate-200 backdrop-blur-md ring-1 ring-white/10">
+            <p className="relative z-10 mt-4 rounded-full bg-slate-950/80 px-3.5 py-1.5 text-center text-xs font-semibold text-slate-200 backdrop-blur-md ring-1 ring-white/10">
               {isStarting
                 ? 'Arka kamera başlatılıyor...'
                 : bindTargetVariant
-                  ? 'Kutudaki 13 haneli EAN barkodunu çerçeveye hizalayın'
+                  ? 'Sadece orta çerçeve (+%20) taranır • 13 haneli EAN barkodunu hizalayın'
                   : serialMode && mode !== 'lookup'
-                    ? `Seri Mod Aktif • Kutuları art arda okutun (${mode === 'sale' ? '-1 Satış' : '+1 Giriş'})`
-                    : 'Samsung kutusundaki 8806... EAN barkodunu çerçeveye getirin'}
+                    ? `Seri Mod Aktif • Orta çerçeveyi (+%20) art arda okutun (${mode === 'sale' ? '-1 Satış' : '+1 Giriş'})`
+                    : 'Sadece orta çerçeve (+%20) taranır • 8806... EAN barkodunu hizalayın'}
             </p>
           </div>
         )}

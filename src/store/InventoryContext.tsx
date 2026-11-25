@@ -503,6 +503,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
           setVariants(snapshot.variants);
           setMovements(snapshot.movements);
+        } else if (variantsRef.current.length > 0) {
+          await uploadSeedToCloud(cloudConfig, variantsRef.current, movementsRef.current);
         }
         setSyncStatus((prev) => ({
           ...prev,
@@ -1226,6 +1228,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
           setVariants(snapshot.variants);
           setMovements(snapshot.movements);
+        } else if (variantsRef.current.length > 0) {
+          await uploadSeedToCloud(cloudConfig, variantsRef.current, movementsRef.current);
         }
         return { ok: true };
       } catch (err) {

@@ -331,13 +331,18 @@ export function StockDashboard({
 
       {/* Model Kartları veya Boş Durum */}
       {groupedModels.length > 0 ? (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {groupedModels.map((group) => (
             <ModelCard
               key={group.model}
               model={group.model}
               series={group.series}
               variants={group.items}
+              forceExpanded={
+                searchQuery.trim().length > 0 ||
+                activeFilter === 'Kritik' ||
+                activeFilter === 'Tükendi'
+              }
               onSelectVariant={onSelectVariant}
               onOpenBindScanner={onOpenBindScanner}
               onRequestAdjust={(variant, delta) => setPendingAdjust({ variant, delta })}
