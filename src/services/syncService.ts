@@ -387,9 +387,13 @@ export async function uploadSeedToCloud(
 ): Promise<void> {
   const client = getSupabaseClient(config);
 
-  const variantRows = variants.map((v) =>
-    variantToRow({ ...v, storeCode: config.storeCode })
-  );
+  const variantRows = variants.map((v) => {
+    const { id: _ignoredId, ...rowWithoutId } = variantToRow({
+      ...v,
+      storeCode: config.storeCode,
+    });
+    return rowWithoutId;
+  });
 
   if (variantRows.length > 0) {
     const { data: savedVariants, error: variantsError } = await client
