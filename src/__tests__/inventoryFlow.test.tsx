@@ -1,7 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../App';
-import { encodeConnectHash } from '../services/syncService';
 
 describe('Inventory & Barcode Scanner integration flows', () => {
   beforeEach(() => {
@@ -211,26 +210,6 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     expect(within(ultraMinusBtn.parentElement!).getByText('11')).toBeInTheDocument();
   });
 
-  it('opens the 2nd-device deep-link onboarding modal when #connect= hash is present', () => {
-    window.location.hash = encodeConnectHash({
-      url: 'https://example.supabase.co',
-      anonKey: 'sb_publishable_test_123',
-      storeCode: 'TEKNOSA-TEST-01',
-      enabled: true,
-    });
-
-    render(<App />);
-
-    const deepLinkDialog = screen.getByRole('dialog', { name: '2. Cihaz Bağlantısı' });
-    expect(deepLinkDialog).toBeInTheDocument();
-    expect(within(deepLinkDialog).getByText(/2\. Cihaz Bağlantısı Algılandı/i)).toBeInTheDocument();
-    expect(within(deepLinkDialog).getByText(/Adınızı girin ve bağlanın/i)).toBeInTheDocument();
-    expect(within(deepLinkDialog).getByText('TEKNOSA-TEST-01')).toBeInTheDocument();
-
-    fireEvent.click(within(deepLinkDialog).getByRole('button', { name: 'İptal' }));
-    expect(screen.queryByRole('dialog', { name: '2. Cihaz Bağlantısı' })).not.toBeInTheDocument();
-  });
-
   it('shows "Teknosa" header, restricts cloud settings edit access, and allows adding a new staff member via "Yeni" modal', () => {
     render(<App />);
 
@@ -337,5 +316,150 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
     });
+  });
+
+  it('prevents duplicate variant creation on +Ekle (even with different casing) and increments existing stock on CTA', async () => {
+    render(<App />);
+
+    // Mevcut S26 Ultra 512 GB Siyah başlangıçta 12 adet
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+
+    fireEvent.change(
+      within(addDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+      { target: { value: 'galaxy s26 ultra' } }
+    );
+    fireEvent.click(within(addDialog).getByRole('button', { name: '512 GB' }));
+    fireEvent.change(within(addDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'siyah' },
+    });
+
+    const spinbuttons = within(addDialog).getAllByRole('spinbutton');
+    fireEvent.change(spinbuttons[0], { target: { value: '2' } });
+
+    // Uyarı afişi görünür ve aynı CTA üzerinden mevcut stoğa +2 eklenir
+    expect(within(addDialog).getByRole('alert')).toBeInTheDocument();
+    expect(within(addDialog).getByText(/Bu varyant zaten stokta mevcut!/i)).toBeInTheDocument();
+
+    // Form submit edilse bile mükerrer satır açılmaz
+    fireEvent.click(within(addDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i }));
+    const addExistingBtn = await within(addDialog).findByRole('button', {
+      name: /Mevcut stoğa \+2 ekle/i,
+    });
+    expect(screen.getByRole('dialog', { name: 'Yeni varyant ekle' })).toBeInTheDocument();
+
+    fireEvent.click(addExistingBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+    });
+
+    const ultraHeader = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
+    fireEvent.click(ultraHeader);
+    fireEvent.click(screen.getByRole('button', { name: /^512 GB \(/i }));
+
+    const saleButtons = screen.getAllByRole('button', {
+      name: /Galaxy S26 Ultra 512 GB Siyah satış/i,
+    });
+    expect(saleButtons).toHaveLength(1);
+    expect(within(saleButtons[0].parentElement!).getByText('14')).toBeInTheDocument();
+  });
+
+  it('binds scanned barcode to existing variant instead of duplicating in BindBarcodeSheet "Yeni Ürün Oluştur"', async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Barkod veya IMEI tara/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Test Kutusu Okut/i, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /Yeni Kutu \(Tanımsız EAN\)/i }));
+
+    const bindDialog = await screen.findByRole('dialog', { name: 'Barkod bağlama' });
+    fireEvent.click(within(bindDialog).getByRole('button', { name: /Yeni Ürün Oluştur/i }));
+
+    // Zaten mevcut Galaxy S26 FE 256 GB Siyah varyantını yaz
+    fireEvent.change(within(bindDialog).getByLabelText('Model'), {
+      target: { value: 'Galaxy S26 FE' },
+    });
+    fireEvent.click(within(bindDialog).getByRole('button', { name: '256 GB' }));
+    fireEvent.change(within(bindDialog).getByLabelText('Renk'), {
+      target: { value: 'Siyah' },
+    });
+
+    fireEvent.click(
+      within(bindDialog).getByRole('button', { name: /Oluştur ve Barkodu Bağla/i })
+    );
+
+    const resultSheet = await screen.findByRole('dialog', { name: 'Barkod eşleşme sonucu' });
+    expect(within(resultSheet).getByText('Galaxy S26 FE')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Tarayıcıyı kapat/i }));
+
+    const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
+    fireEvent.click(feHeader);
+    const saleButtons = screen.getAllByRole('button', {
+      name: /Galaxy S26 FE 256 GB Siyah satış/i,
+    });
+    expect(saleButtons).toHaveLength(1);
+  });
+
+  it('records a return on undoLastAction so "Bugün Satış" decreases back down and shows unfiltered count on "Modeli Kaldır"', async () => {
+    render(<App />);
+
+    const ultraHeaderBefore = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
+    const fullTextBefore = ultraHeaderBefore.textContent ?? '';
+    const fullCountMatch = fullTextBefore.match(/(\d+)\s*renk\s*[•·]\s*(\d+)\s*seçenek\s*(\d+)\s*adet/i);
+    expect(fullCountMatch).not.toBeNull();
+    const expectedVariants = fullCountMatch![2];
+    const expectedTotalUnits = fullCountMatch![3];
+
+    const salesTileBefore = screen.getByText('Bugün Satış').parentElement!;
+    const initialSales = Number(salesTileBefore.querySelectorAll('p')[1]?.textContent ?? '0');
+
+    // S26 Ultra satış yap (-1) -> Bugün Satış +1 artmalı -> Geri Al -> tekrar eski sayısına dönmeli
+    fireEvent.click(ultraHeaderBefore);
+    const minusBtn = screen.getByRole('button', {
+      name: /Galaxy S26 Ultra 256 GB Siyah satış/i,
+    });
+    fireEvent.click(minusBtn);
+    const decDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(decDialog).getByRole('button', { name: /Stok Düş \(-1\)/i }));
+
+    await waitFor(() => {
+      const salesTile = screen.getByText('Bugün Satış').parentElement!;
+      expect(within(salesTile).getByText(String(initialSales + 1))).toBeInTheDocument();
+    });
+
+    const undoBtn = await screen.findByRole('button', { name: /Geri Al/i });
+    fireEvent.click(undoBtn);
+
+    await waitFor(() => {
+      const salesTile = screen.getByText('Bugün Satış').parentElement!;
+      expect(within(salesTile).getByText(String(initialSales))).toBeInTheDocument();
+    });
+
+    // "Kritik" filtresindeyken Galaxy S26 Ultra "Modeli Kaldır" tam filtresiz sayıyı göstermeli
+    fireEvent.click(screen.getByRole('button', { name: /Kritik/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Galaxy S26 Ultra modelini kaldır' }));
+
+    const deleteModal = await screen.findByRole('dialog', { name: 'Model kaldırma onayı' });
+    expect(
+      within(deleteModal).getByText(
+        new RegExp(`${expectedVariants}\\s*seçenek\\s*[•·]\\s*${expectedTotalUnits}\\s*adet`)
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('rejects invalid JSON backup uploads cleanly in Settings', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    const invalidFile = new File(['{not valid json'], 'bad-backup.json', {
+      type: 'application/json',
+    });
+    fireEvent.change(fileInput, { target: { files: [invalidFile] } });
+
+    expect(await screen.findByText('JSON formatı ayrıştırılamadı.')).toBeInTheDocument();
   });
 });

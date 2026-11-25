@@ -100,6 +100,7 @@ export function ScannerModal({
   const bannerTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const viewfinderRef = useRef<HTMLDivElement | null>(null);
+  const isSerialSubmittingRef = useRef(false);
 
   const clearTimers = useCallback(() => {
     if (bannerTimerRef.current !== null) {
@@ -135,17 +136,21 @@ export function ScannerModal({
   useEffect(() => {
     if (!isOpen) {
       clearTimers();
+      setPendingImeiNote(null);
+      isSerialSubmittingRef.current = false;
       return;
     }
     setMode(initialMode);
     setSerialMode(false);
     setManualInput('');
     setImeiWarning(null);
+    setPendingImeiNote(null);
     setActiveResult(null);
     setUnknownBarcode(null);
     setStatusBanner(null);
     setIsSubmitting(false);
     setIsBindingTargetDone(false);
+    isSerialSubmittingRef.current = false;
   }, [isOpen, initialMode, bindTargetVariant?.id, clearTimers]);
 
   useEffect(() => {
@@ -234,6 +239,9 @@ export function ScannerModal({
       if (matched) {
         // Seri Mod açık ve Satış / Giriş modundayız -> onay sayfası açmadan direkt uygula
         if (serialMode && mode !== 'lookup') {
+          if (isSerialSubmittingRef.current) {
+            return;
+          }
           if (mode === 'sale') {
             if (matched.quantity <= 0) {
               if (soundEnabled) {
@@ -248,38 +256,48 @@ export function ScannerModal({
               return;
             }
 
-            const attachedImei = pendingImeiNote ?? undefined;
-            await adjustStock(matched.id, -1, 'sale', {
-              barcodeUsed: classification.normalized,
-              imeiNote: attachedImei,
-            });
-            if (attachedImei) {
-              setPendingImeiNote(null);
+            isSerialSubmittingRef.current = true;
+            try {
+              const attachedImei = pendingImeiNote ?? undefined;
+              await adjustStock(matched.id, -1, 'sale', {
+                barcodeUsed: classification.normalized,
+                imeiNote: attachedImei,
+              });
+              if (attachedImei) {
+                setPendingImeiNote(null);
+              }
+              if (soundEnabled) {
+                playScanBeep('success');
+              }
+              vibrateFeedback('short');
+              showFloatingBanner(
+                'sale',
+                `${matched.model} ${matched.storage} • ${matched.colorName}`,
+                `Satış (-1) kaydedildi • Kalan stok: ${Math.max(0, matched.quantity - 1)}`
+              );
+            } finally {
+              isSerialSubmittingRef.current = false;
             }
+            return;
+          }
+
+          isSerialSubmittingRef.current = true;
+          try {
+            await adjustStock(matched.id, 1, 'restock', {
+              barcodeUsed: classification.normalized,
+            });
             if (soundEnabled) {
               playScanBeep('success');
             }
             vibrateFeedback('short');
             showFloatingBanner(
-              'sale',
+              'restock',
               `${matched.model} ${matched.storage} • ${matched.colorName}`,
-              `Satış (-1) kaydedildi • Kalan stok: ${Math.max(0, matched.quantity - 1)}`
+              `Stok girişi (+1) • Yeni stok: ${matched.quantity + 1}`
             );
-            return;
+          } finally {
+            isSerialSubmittingRef.current = false;
           }
-
-          await adjustStock(matched.id, 1, 'restock', {
-            barcodeUsed: classification.normalized,
-          });
-          if (soundEnabled) {
-            playScanBeep('success');
-          }
-          vibrateFeedback('short');
-          showFloatingBanner(
-            'restock',
-            `${matched.model} ${matched.storage} • ${matched.colorName}`,
-            `Stok girişi (+1) • Yeni stok: ${matched.quantity + 1}`
-          );
           return;
         }
 
@@ -498,13 +516,40 @@ export function ScannerModal({
     if (!unknownBarcode) {
       return;
     }
+    const targetBarcode = unknownBarcode;
     const mergedBarcodes = Array.from(
-      new Set([...(input.barcodes ?? []), unknownBarcode])
+      new Set([...(input.barcodes ?? []), targetBarcode])
     );
-    const created = await addVariant({
+    const result = await addVariant({
       ...input,
       barcodes: mergedBarcodes,
     });
+
+    if (result.status === 'duplicate') {
+      await bindBarcodeToVariant(result.existing.id, targetBarcode);
+      if (soundEnabled) {
+        playScanBeep('success');
+      }
+      vibrateFeedback('short');
+      setUnknownBarcode(null);
+      setActiveResult({
+        variant: {
+          ...result.existing,
+          barcodes: result.existing.barcodes.includes(targetBarcode)
+            ? result.existing.barcodes
+            : [...result.existing.barcodes, targetBarcode],
+        },
+        barcode: targetBarcode,
+      });
+      showFloatingBanner(
+        'info',
+        `${result.existing.model} ${result.existing.storage} ${result.existing.colorName}`,
+        'Bu varyant zaten mevcut — barkod mevcut ürüne bağlandı'
+      );
+      return;
+    }
+
+    const created = result.variant;
     if (soundEnabled) {
       playScanBeep('success');
     }

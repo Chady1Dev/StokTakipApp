@@ -1,4 +1,6 @@
 import type { StockMovement, StockVariant } from '../types/inventory';
+import { canonicalizeModelName, canonicalizeStorage } from '../data/samsungCatalog';
+import { normalizeTurkish } from './colors';
 
 function formatTrDateTime(date: Date): string {
   return date.toLocaleString('tr-TR', {
@@ -27,6 +29,28 @@ function isSameCalendarDay(a: Date, b: Date): boolean {
 }
 
 /**
+ * WhatsApp mesaj biçimlendirmesini ve satır sonu yapısını bozabilecek karakterleri temizler.
+ */
+export function sanitizeWhatsAppText(input: string): string {
+  return input
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[*_~`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Paylaşılan raporlarda 15 haneli IMEI bilgisinin yalnızca son 4 hanesini gösterir.
+ */
+export function maskImei(imei: string): string {
+  const clean = imei.replace(/[\s-]/g, '').trim();
+  if (clean.length <= 4) {
+    return sanitizeWhatsAppText(clean);
+  }
+  return `***${clean.slice(-4)}`;
+}
+
+/**
  * Mağaza stok durumunu WhatsApp paylaşımına uygun özet metin olarak biçimlendirir.
  */
 export function formatWhatsAppStockReport(
@@ -38,16 +62,24 @@ export function formatWhatsAppStockReport(
   const outCount = variants.filter((v) => v.quantity === 0).length;
   const lowCount = variants.filter((v) => v.quantity > 0 && v.quantity <= v.minStock).length;
 
-  const grouped = new Map<string, StockVariant[]>();
+  const grouped = new Map<string, { title: string; items: StockVariant[] }>();
   for (const variant of variants) {
-    const key = `${variant.model} (${variant.storage})`;
-    const list = grouped.get(key) ?? [];
-    list.push(variant);
-    grouped.set(key, list);
+    const model = sanitizeWhatsAppText(canonicalizeModelName(variant.model) || variant.model);
+    const storage = sanitizeWhatsAppText(canonicalizeStorage(variant.storage) || variant.storage);
+    const normKey = `${normalizeTurkish(model)}::${normalizeTurkish(storage)}`;
+    const existing = grouped.get(normKey);
+    if (existing) {
+      existing.items.push(variant);
+    } else {
+      grouped.set(normKey, {
+        title: `${model} (${storage})`,
+        items: [variant],
+      });
+    }
   }
 
   const lines: string[] = [
-    `📱 *${storeName} — Güncel Stok Raporu*`,
+    `📱 *${sanitizeWhatsAppText(storeName)} — Güncel Stok Raporu*`,
     `🕒 ${nowStr}`,
     `📦 Toplam: *${totalDevices} adet* (${variants.length} varyant)`,
   ];
@@ -58,13 +90,13 @@ export function formatWhatsAppStockReport(
 
   lines.push('');
 
-  for (const [groupTitle, groupVariants] of grouped.entries()) {
-    const groupTotal = groupVariants.reduce((sum, v) => sum + v.quantity, 0);
-    lines.push(`*${groupTitle}* — Toplam ${groupTotal}`);
-    for (const v of groupVariants) {
+  for (const { title, items } of grouped.values()) {
+    const groupTotal = items.reduce((sum, v) => sum + v.quantity, 0);
+    lines.push(`*${title}* — Toplam ${groupTotal}`);
+    for (const v of items) {
       const badge =
         v.quantity === 0 ? ' ❌ TÜKENDİ' : v.quantity <= v.minStock ? ' ⚠️ Kritik' : '';
-      lines.push(`  • ${v.colorName}: *${v.quantity}*${badge}`);
+      lines.push(`  • ${sanitizeWhatsAppText(v.colorName)}: *${v.quantity}*${badge}`);
     }
     lines.push('');
   }
@@ -73,44 +105,56 @@ export function formatWhatsAppStockReport(
 }
 
 /**
- * Belirtilen günün satış özetini WhatsApp paylaşımına uygun biçimde oluşturur.
+ * Belirtilen günün net satış özetini WhatsApp paylaşımına uygun biçimde oluşturur.
+ * İade/Geri Al (`return`) hareketleri günlük satış ve danışman netinden düşülür.
  */
 export function formatDailySalesReport(
   movements: StockMovement[],
   date: Date = new Date()
 ): string {
-  const daySales = movements.filter((m) => {
-    if (m.type !== 'sale') {
+  const dayMovements = movements.filter((m) => {
+    if (m.type !== 'sale' && m.type !== 'return') {
       return false;
     }
     const created = new Date(m.createdAt);
     return !Number.isNaN(created.getTime()) && isSameCalendarDay(created, date);
   });
 
+  const daySales = dayMovements.filter((m) => m.type === 'sale');
+  const dayReturns = dayMovements.filter((m) => m.type === 'return');
+
+  const grossSold = daySales.reduce((sum, m) => sum + Math.abs(m.delta), 0);
+  const totalReturned = dayReturns.reduce((sum, m) => sum + Math.abs(m.delta), 0);
+  const netSold = Math.max(0, grossSold - totalReturned);
+
   const dateStr = formatTrDateOnly(date);
 
-  if (daySales.length === 0) {
+  if (daySales.length === 0 || netSold === 0) {
     return `📊 *Samsung Standı Günlük Satış Özeti*\n📅 ${dateStr}\n\nBugün henüz satış kaydı bulunmuyor.`;
   }
 
-  const totalSold = daySales.reduce((sum, m) => sum + Math.abs(m.delta), 0);
-
-  const byStaff = new Map<string, number>();
-  for (const m of daySales) {
-    const staff = m.staffName || 'Sistem';
-    byStaff.set(staff, (byStaff.get(staff) ?? 0) + Math.abs(m.delta));
+  const byStaff = new Map<string, { displayName: string; net: number }>();
+  for (const m of dayMovements) {
+    const rawStaff = sanitizeWhatsAppText(m.staffName || 'Sistem') || 'Sistem';
+    const key = rawStaff.toLocaleLowerCase('tr-TR');
+    const prev = byStaff.get(key) ?? { displayName: rawStaff, net: 0 };
+    const qty = Math.abs(m.delta);
+    prev.net += m.type === 'sale' ? qty : -qty;
+    byStaff.set(key, prev);
   }
 
   const lines: string[] = [
     `📊 *Samsung Standı Günlük Satış Özeti*`,
     `📅 ${dateStr}`,
-    `✅ Toplam Satılan: *${totalSold} adet*`,
+    `✅ Toplam Satılan: *${netSold} adet*`,
     '',
     '*Danışman Dağılımı:*',
   ];
 
-  for (const [staff, count] of byStaff.entries()) {
-    lines.push(`• ${staff}: *${count} adet*`);
+  for (const { displayName, net } of byStaff.values()) {
+    if (net > 0) {
+      lines.push(`• ${displayName}: *${net} adet*`);
+    }
   }
 
   lines.push('', '*Satış Detayları:*');
@@ -125,9 +169,9 @@ export function formatDailySalesReport(
       minute: '2-digit',
     });
     const qty = Math.abs(m.delta);
-    const imeiPart = m.imeiNote ? ` [IMEI: ${m.imeiNote}]` : '';
+    const imeiPart = m.imeiNote ? ` [IMEI: ${maskImei(m.imeiNote)}]` : '';
     lines.push(
-      `• ${time} — *${m.modelSnapshot}* ${m.storageSnapshot} ${m.colorSnapshot} (-${qty}) • ${m.staffName}${imeiPart}`
+      `• ${time} — *${sanitizeWhatsAppText(m.modelSnapshot)}* ${sanitizeWhatsAppText(m.storageSnapshot)} ${sanitizeWhatsAppText(m.colorSnapshot)} (-${qty}) • ${sanitizeWhatsAppText(m.staffName)}${imeiPart}`
     );
   }
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -9,6 +9,38 @@ import {
 } from 'lucide-react';
 import type { StockMovement } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
+
+const RETURNED_IDS_STORAGE_KEY = 'stok_returned_ids_v1';
+
+function loadReturnedIds(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(RETURNED_IDS_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const clean: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v === true) {
+          clean[k] = true;
+        }
+      }
+      return clean;
+    }
+  } catch {
+    // Yoksay.
+  }
+  return {};
+}
+
+function saveReturnedIds(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(RETURNED_IDS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Depolama kotası dolu olabilir.
+  }
+}
 
 type TimeFilter = 'today' | 'all';
 type TypeFilter = 'all' | 'sale' | 'restock' | 'return_adjust';
@@ -68,50 +100,85 @@ export function MovementsView() {
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('today');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [staffFilter, setStaffFilter] = useState<string>('Tümü');
-  const [returnedIds, setReturnedIds] = useState<Record<string, boolean>>({});
+  const [returnedIds, setReturnedIds] = useState<Record<string, boolean>>(loadReturnedIds);
+  const returningIdsRef = useRef<Set<string>>(new Set());
 
   const variantExistsSet = useMemo(() => new Set(variants.map((v) => v.id)), [variants]);
 
   const todayStats = useMemo(() => {
     const now = new Date();
-    let soldToday = 0;
+    let grossSoldToday = 0;
+    let returnedToday = 0;
     let restockedToday = 0;
-    const byStaff = new Map<string, number>();
+    const byStaff = new Map<string, { displayName: string; count: number }>();
 
     for (const m of movements) {
       const created = new Date(m.createdAt);
       if (Number.isNaN(created.getTime()) || !isSameCalendarDay(created, now)) {
         continue;
       }
+      const rawStaff = (m.staffName || 'Sistem').trim() || 'Sistem';
+      const staffKey = rawStaff.toLocaleLowerCase('tr-TR');
+
       if (m.type === 'sale') {
         const qty = Math.abs(m.delta);
-        soldToday += qty;
-        const staff = m.staffName || 'Sistem';
-        byStaff.set(staff, (byStaff.get(staff) ?? 0) + qty);
+        grossSoldToday += qty;
+        const curr = byStaff.get(staffKey);
+        byStaff.set(staffKey, {
+          displayName: curr?.displayName ?? rawStaff,
+          count: (curr?.count ?? 0) + qty,
+        });
+      } else if (m.type === 'return') {
+        const qty = Math.abs(m.delta);
+        returnedToday += qty;
+        const curr = byStaff.get(staffKey);
+        byStaff.set(staffKey, {
+          displayName: curr?.displayName ?? rawStaff,
+          count: (curr?.count ?? 0) - qty,
+        });
       } else if (m.type === 'restock') {
         restockedToday += Math.abs(m.delta);
+      }
+    }
+
+    const soldToday = Math.max(0, grossSoldToday - returnedToday);
+    const staffBreakdown: Array<[string, number]> = [];
+    for (const entry of byStaff.values()) {
+      const net = Math.max(0, entry.count);
+      if (net > 0) {
+        staffBreakdown.push([entry.displayName, net]);
       }
     }
 
     return {
       soldToday,
       restockedToday,
-      staffBreakdown: Array.from(byStaff.entries()),
+      staffBreakdown,
     };
   }, [movements]);
 
   const staffOptions = useMemo(() => {
-    const set = new Set<string>(staffList);
-    for (const m of movements) {
-      if (m.staffName) {
-        set.add(m.staffName);
+    const map = new Map<string, string>();
+    for (const s of staffList) {
+      const key = s.trim().toLocaleLowerCase('tr-TR');
+      if (key && !map.has(key)) {
+        map.set(key, s.trim());
       }
     }
-    return ['Tümü', ...Array.from(set)];
+    for (const m of movements) {
+      if (m.staffName) {
+        const key = m.staffName.trim().toLocaleLowerCase('tr-TR');
+        if (key && !map.has(key)) {
+          map.set(key, m.staffName.trim());
+        }
+      }
+    }
+    return ['Tümü', ...Array.from(map.values())];
   }, [movements, staffList]);
 
   const filteredMovements = useMemo(() => {
     const now = new Date();
+    const staffFilterKey = staffFilter.toLocaleLowerCase('tr-TR');
     return [...movements]
       .filter((m) => {
         if (timeFilter === 'today') {
@@ -134,7 +201,10 @@ export function MovementsView() {
         ) {
           return false;
         }
-        if (staffFilter !== 'Tümü' && m.staffName !== staffFilter) {
+        if (
+          staffFilter !== 'Tümü' &&
+          (m.staffName || '').trim().toLocaleLowerCase('tr-TR') !== staffFilterKey
+        ) {
           return false;
         }
         return true;
@@ -143,13 +213,22 @@ export function MovementsView() {
   }, [movements, timeFilter, typeFilter, staffFilter]);
 
   const handleUndoSale = async (m: StockMovement) => {
-    if (!m.variantId || returnedIds[m.id]) {
+    if (!m.variantId || returnedIds[m.id] || returningIdsRef.current.has(m.id)) {
       return;
     }
-    setReturnedIds((prev) => ({ ...prev, [m.id]: true }));
-    await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
-      note: 'Müşteri iadesi / geri al',
+    returningIdsRef.current.add(m.id);
+    setReturnedIds((prev) => {
+      const next = { ...prev, [m.id]: true };
+      saveReturnedIds(next);
+      return next;
     });
+    try {
+      await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
+        note: 'Müşteri iadesi / geri al',
+      });
+    } finally {
+      returningIdsRef.current.delete(m.id);
+    }
   };
 
   const now = new Date();

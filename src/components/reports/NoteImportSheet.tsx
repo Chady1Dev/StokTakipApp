@@ -8,6 +8,8 @@ export interface NoteImportSheetProps {
   onClose: () => void;
 }
 
+const MAX_NOTE_CHARS = 50_000;
+
 const SAMPLE_S26_NOTE = `S 26 FE: Su yeşili / Siyah
 S26: 11 açık mavi / 7 beyaz / 11 siyah / 13 mor
 S26+ : 6 açık mavi / 2 siyah / 4 beyaz / 3 mor
@@ -18,6 +20,7 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
   const { bulkImportVariants } = useInventory();
   const [noteText, setNoteText] = useState('');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const [importing, setImporting] = useState(false);
   const [resultSummary, setResultSummary] = useState<string | null>(null);
 
@@ -25,6 +28,7 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
     if (isOpen) {
       setResultSummary(null);
       setImporting(false);
+      setConfirmReplace(false);
     }
   }, [isOpen]);
 
@@ -55,9 +59,14 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
     if (parsedItems.length === 0 || importing) {
       return;
     }
+    if (importMode === 'replace' && !confirmReplace) {
+      setConfirmReplace(true);
+      return;
+    }
     setImporting(true);
     try {
       const { added, updated } = await bulkImportVariants(parsedItems, importMode);
+      setConfirmReplace(false);
       setResultSummary(
         `Aktarım tamamlandı: ${added} yeni varyant eklendi, ${updated} varyant güncellendi.`
       );
@@ -130,10 +139,12 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
         {/* Metin Alanı */}
         <textarea
           rows={5}
+          maxLength={MAX_NOTE_CHARS}
           value={noteText}
           onChange={(e) => {
-            setNoteText(e.target.value);
+            setNoteText(e.target.value.slice(0, MAX_NOTE_CHARS));
             setResultSummary(null);
+            setConfirmReplace(false);
           }}
           placeholder={`Örn:\nS26: 11 açık mavi / 7 beyaz / 11 siyah\nS26 Ultra 512: 1 mor / 12 siyah`}
           className="mt-2.5 w-full rounded-2xl bg-slate-50 dark:bg-[#0B0F1A] border border-slate-200 dark:border-slate-700 p-3 text-xs font-mono leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1428A0]/40"
@@ -178,7 +189,7 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
 
                   {item.needsCount ? (
                     <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold shrink-0">
-                      Adet yok (1)
+                      Adet yok (0)
                     </span>
                   ) : (
                     <span className="tabular-nums px-2.5 py-0.5 rounded-lg bg-white dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 font-extrabold text-slate-800 dark:text-slate-100 shrink-0">
@@ -199,7 +210,10 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
         <div className="mt-4 grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => setImportMode('merge')}
+            onClick={() => {
+              setImportMode('merge');
+              setConfirmReplace(false);
+            }}
             className={`min-h-[44px] px-3 rounded-2xl text-xs font-extrabold border text-center transition-colors ${
               importMode === 'merge'
                 ? 'bg-[#E8ECFA] dark:bg-blue-500/20 border-[#1428A0] dark:border-blue-400 text-[#1428A0] dark:text-blue-200'
@@ -210,7 +224,10 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
           </button>
           <button
             type="button"
-            onClick={() => setImportMode('replace')}
+            onClick={() => {
+              setImportMode('replace');
+              setConfirmReplace(false);
+            }}
             className={`min-h-[44px] px-3 rounded-2xl text-xs font-extrabold border text-center transition-colors ${
               importMode === 'replace'
                 ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-500 text-rose-700 dark:text-rose-200'
@@ -221,6 +238,32 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
           </button>
         </div>
 
+        {confirmReplace && importMode === 'replace' && (
+          <div className="mt-3 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 p-3 space-y-2">
+            <p className="text-xs font-bold text-rose-800 dark:text-rose-200 text-center">
+              Dikkat: Mevcut tüm mağaza stoğu bu listedeki {parsedItems.length} varyantla değiştirilecek. Onaylıyor musunuz?
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => setConfirmReplace(false)}
+                className="min-h-[40px] rounded-xl bg-white dark:bg-[#131A2A] text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => void handleImport()}
+                className="min-h-[40px] rounded-xl bg-rose-600 text-white text-xs font-extrabold disabled:opacity-50"
+              >
+                {importing ? 'Değiştiriliyor...' : 'Evet, Listeyi Değiştir'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {resultSummary && (
           <div className="mt-3 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -228,16 +271,18 @@ export function NoteImportSheet({ isOpen, onClose }: NoteImportSheetProps) {
           </div>
         )}
 
-        <div className="mt-4 flex gap-2">
-          <button
-            type="button"
-            onClick={() => void handleImport()}
-            disabled={parsedItems.length === 0 || importing}
-            className="flex-1 min-h-[46px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-sm font-extrabold shadow-sm active:scale-[0.99] transition-transform disabled:opacity-45"
-          >
-            {importing ? 'Aktarılıyor...' : `Stoğa Aktar (${parsedItems.length})`}
-          </button>
-        </div>
+        {!(confirmReplace && importMode === 'replace') && (
+          <div className="mt-4 flex gap-2">
+            <button
+              type="button"
+              onClick={() => void handleImport()}
+              disabled={parsedItems.length === 0 || importing}
+              className="flex-1 min-h-[46px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-sm font-extrabold shadow-sm active:scale-[0.99] transition-transform disabled:opacity-45"
+            >
+              {importing ? 'Aktarılıyor...' : `Stoğa Aktar (${parsedItems.length})`}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

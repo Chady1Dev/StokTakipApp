@@ -56,7 +56,13 @@ export function StockDashboard({
     if (!pendingAdjust) {
       return null;
     }
-    return variants.find((v) => v.id === pendingAdjust.variant.id) ?? pendingAdjust.variant;
+    return variants.find((v) => v.id === pendingAdjust.variant.id) ?? null;
+  }, [pendingAdjust, variants]);
+
+  useEffect(() => {
+    if (pendingAdjust && !variants.some((v) => v.id === pendingAdjust.variant.id)) {
+      setPendingAdjust(null);
+    }
   }, [pendingAdjust, variants]);
 
   useEffect(() => {
@@ -123,16 +129,23 @@ export function StockDashboard({
     ).length;
     const outCount = variants.filter((v) => v.quantity === 0).length;
 
-    const todaySales = movements.reduce((sum, m) => {
-      if (m.type !== 'sale') {
-        return sum;
+    let todayGrossSales = 0;
+    let todayReturns = 0;
+    for (const m of movements) {
+      if (m.type !== 'sale' && m.type !== 'return') {
+        continue;
       }
       const d = new Date(m.createdAt);
       if (Number.isNaN(d.getTime()) || !isSameCalendarDay(d, now)) {
-        return sum;
+        continue;
       }
-      return sum + Math.abs(m.delta);
-    }, 0);
+      if (m.type === 'sale') {
+        todayGrossSales += Math.abs(m.delta);
+      } else {
+        todayReturns += Math.abs(m.delta);
+      }
+    }
+    const todaySales = Math.max(0, todayGrossSales - todayReturns);
 
     return {
       totalUnits,
@@ -223,7 +236,7 @@ export function StockDashboard({
     { id: 'Z Serisi', label: 'Z Serisi' },
     { id: 'Note Serisi', label: 'Note Serisi' },
     { id: 'M Serisi', label: 'M Serisi' },
-    { id: 'Kritik', label: 'Kritik (≤2)', count: kpis.criticalCount },
+    { id: 'Kritik', label: 'Kritik', count: kpis.criticalCount },
     { id: 'Tükendi', label: 'Tükendi', count: kpis.outCount },
   ];
 
@@ -364,9 +377,17 @@ export function StockDashboard({
               onSelectVariant={onSelectVariant}
               onOpenBindScanner={onOpenBindScanner}
               onRequestAdjust={(variant, delta) => setPendingAdjust({ variant, delta })}
-              onRequestDeleteModel={(modelName, variantCount, totalUnits) =>
-                setPendingDeleteModel({ model: modelName, variantCount, totalUnits })
-              }
+              onRequestDeleteModel={(modelName) => {
+                const targetNorm = normalizeTurkish(modelName);
+                const allForModel = variants.filter(
+                  (v) => normalizeTurkish(v.model) === targetNorm
+                );
+                setPendingDeleteModel({
+                  model: modelName,
+                  variantCount: allForModel.length,
+                  totalUnits: allForModel.reduce((sum, v) => sum + v.quantity, 0),
+                });
+              }}
             />
           ))}
         </div>

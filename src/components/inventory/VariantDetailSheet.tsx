@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Barcode,
   Check,
   Minus,
@@ -10,6 +11,8 @@ import {
 } from 'lucide-react';
 import type { MovementType, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
+import { classifyBarcode } from '../../utils/barcode';
+import { sanitizeNonNegativeInt } from '../../utils/validation';
 
 export interface VariantDetailSheetProps {
   variant: StockVariant | null;
@@ -35,6 +38,7 @@ export function VariantDetailSheet({
     movements,
     updateVariant,
     deleteVariant,
+    findVariantByBarcode,
     bindBarcodeToVariant,
     unbindBarcodeFromVariant,
   } = useInventory();
@@ -43,14 +47,26 @@ export function VariantDetailSheet({
     if (!variant) {
       return null;
     }
-    return variants.find((v) => v.id === variant.id) ?? variant;
+    return variants.find((v) => v.id === variant.id) ?? null;
   }, [variants, variant]);
 
   const [qtyDraft, setQtyDraft] = useState<string>('0');
   const [minStockDraft, setMinStockDraft] = useState<string>('2');
   const [manualBarcode, setManualBarcode] = useState('');
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [numberError, setNumberError] = useState<string | null>(null);
+  const [barcodeError, setBarcodeError] = useState<string | null>(null);
+  const [confirmTransferBarcode, setConfirmTransferBarcode] = useState<{
+    code: string;
+    ownerLabel: string;
+  } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (variant && !variants.some((v) => v.id === variant.id)) {
+      onClose();
+    }
+  }, [variant, variants, onClose]);
 
   useEffect(() => {
     if (liveVariant) {
@@ -58,6 +74,9 @@ export function VariantDetailSheet({
       setMinStockDraft(String(liveVariant.minStock));
       setManualBarcode('');
       setSavedFeedback(false);
+      setNumberError(null);
+      setBarcodeError(null);
+      setConfirmTransferBarcode(null);
       setConfirmDelete(false);
     }
   }, [liveVariant?.id, liveVariant?.quantity, liveVariant?.minStock]);
@@ -86,15 +105,26 @@ export function VariantDetailSheet({
     return null;
   }
 
-  const parsedQty = Math.max(0, Number.parseInt(qtyDraft, 10) || 0);
-  const parsedMinStock = Math.max(0, Number.parseInt(minStockDraft, 10) || 0);
+  const parsedQty = sanitizeNonNegativeInt(qtyDraft.trim(), 0);
 
   const handleSaveNumbers = async (e: FormEvent) => {
     e.preventDefault();
-    await updateVariant(liveVariant.id, {
-      quantity: parsedQty,
-      minStock: parsedMinStock,
+    const qtyTrim = qtyDraft.trim();
+    const minTrim = minStockDraft.trim();
+    if (!/^\d+$/.test(qtyTrim) || !/^\d+$/.test(minTrim)) {
+      setNumberError('Stok adedi ve kritik eşik geçerli tam sayı olmalıdır.');
+      return;
+    }
+
+    setNumberError(null);
+    const res = await updateVariant(liveVariant.id, {
+      quantity: sanitizeNonNegativeInt(qtyTrim, 0),
+      minStock: sanitizeNonNegativeInt(minTrim, 0),
     });
+    if (!res.ok) {
+      setNumberError(res.error);
+      return;
+    }
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 1800);
   };
@@ -103,10 +133,55 @@ export function VariantDetailSheet({
     e.preventDefault();
     const cleaned = manualBarcode.trim();
     if (!cleaned) {
+      setBarcodeError('Lütfen bir barkod numarası girin.');
       return;
     }
-    await bindBarcodeToVariant(liveVariant.id, cleaned);
+
+    const classification = classifyBarcode(cleaned);
+    if (classification.kind === 'imei') {
+      setBarcodeError(
+        classification.warning ?? '15 haneli IMEI numarası ürün barkodu olarak eklenemez.'
+      );
+      return;
+    }
+    if (classification.normalized.length < 4) {
+      setBarcodeError('Barkod en az 4 karakter olmalıdır.');
+      return;
+    }
+
+    const normKey = classification.normalized.replace(/[\s-]/g, '').toUpperCase();
+    const alreadyOnSelf = liveVariant.barcodes.some(
+      (b) => b.trim().replace(/[\s-]/g, '').toUpperCase() === normKey
+    );
+    if (alreadyOnSelf) {
+      setBarcodeError('Bu barkod zaten bu varyanta bağlı.');
+      return;
+    }
+
+    const owner = findVariantByBarcode(classification.normalized);
+    if (owner && owner.id !== liveVariant.id) {
+      setBarcodeError(null);
+      setConfirmTransferBarcode({
+        code: classification.normalized,
+        ownerLabel: `${owner.model} • ${owner.storage} • ${owner.colorName}`,
+      });
+      return;
+    }
+
+    setBarcodeError(null);
+    setConfirmTransferBarcode(null);
+    await bindBarcodeToVariant(liveVariant.id, classification.normalized);
     setManualBarcode('');
+  };
+
+  const handleConfirmTransferBarcode = async () => {
+    if (!confirmTransferBarcode) {
+      return;
+    }
+    await bindBarcodeToVariant(liveVariant.id, confirmTransferBarcode.code);
+    setConfirmTransferBarcode(null);
+    setManualBarcode('');
+    setBarcodeError(null);
   };
 
   const handleDelete = async () => {
@@ -230,6 +305,12 @@ export function VariantDetailSheet({
             </div>
           </div>
 
+          {numberError && (
+            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">
+              {numberError}
+            </p>
+          )}
+
           <button
             type="submit"
             className="w-full min-h-[44px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform"
@@ -285,7 +366,11 @@ export function VariantDetailSheet({
             <input
               type="text"
               value={manualBarcode}
-              onChange={(e) => setManualBarcode(e.target.value)}
+              onChange={(e) => {
+                setManualBarcode(e.target.value);
+                setBarcodeError(null);
+                setConfirmTransferBarcode(null);
+              }}
               placeholder="EAN-13 barkod girin..."
               className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-xs font-mono"
             />
@@ -296,6 +381,39 @@ export function VariantDetailSheet({
               Ekle
             </button>
           </form>
+
+          {barcodeError && (
+            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">
+              {barcodeError}
+            </p>
+          )}
+
+          {confirmTransferBarcode && (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 p-3 space-y-2 text-xs">
+              <p className="font-bold text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Bu barkod zaten <strong>{confirmTransferBarcode.ownerLabel}</strong> ürününe bağlı. Buraya taşınsın mı?
+                </span>
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmTransferBarcode(null)}
+                  className="min-h-[36px] rounded-lg bg-white dark:bg-[#131A2A] border border-amber-300 dark:border-amber-500/30 font-bold text-slate-700 dark:text-slate-200"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmTransferBarcode()}
+                  className="min-h-[36px] rounded-lg bg-amber-600 text-white font-extrabold"
+                >
+                  Buraya Taşı
+                </button>
+              </div>
+            </div>
+          )}
 
           <button
             type="button"

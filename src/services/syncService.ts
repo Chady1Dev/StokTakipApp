@@ -152,8 +152,128 @@ export function movementToRow(movement: StockMovement): StockMovementRow {
 export const MISSING_TABLE_TR_MESSAGE =
   "Supabase projesi erişilebilir ancak tablolar henüz oluşturulmamış. Aşağıdaki SQL şemasını kopyalayıp Supabase SQL Editor'da çalıştırdıktan sonra tekrar deneyin.";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export class SyncServiceError extends Error {
+  code?: string;
+  status?: number;
+  details?: string;
+  retryable: boolean;
+
+  constructor(
+    message: string,
+    options?: {
+      code?: string;
+      status?: number;
+      details?: string;
+      retryable?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = 'SyncServiceError';
+    this.code = options?.code;
+    this.status = options?.status;
+    this.details = options?.details;
+    this.retryable = options?.retryable ?? true;
+  }
+}
+
+export function isRetryableSyncError(err: unknown): boolean {
+  if (err instanceof SyncServiceError) {
+    return err.retryable;
+  }
+
+  const nonRetryablePattern =
+    /Yetersiz stok|Varyant bulunamadı|Mağaza kodu boş|Varyant kimliği|Geçersiz (stok|hareket)|Satış işlemi|Stok girişi|duplicate key|violates (unique|check) constraint|Secret key tarayıcıda kullanılmaz|zorunludur/i;
+
+  if (err && typeof err === 'object') {
+    const e = err as { code?: string; status?: number; message?: string; details?: string };
+    const code = String(e.code ?? '').toUpperCase();
+    const status = typeof e.status === 'number' ? e.status : undefined;
+    const combined = `${e.message ?? ''} ${e.details ?? ''}`;
+
+    if (
+      code === 'P0001' ||
+      code.startsWith('22') ||
+      code.startsWith('23') ||
+      code === '42501' ||
+      code === '42P01' ||
+      code === 'PGRST205' ||
+      code === 'PGRST116'
+    ) {
+      return false;
+    }
+
+    if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      return false;
+    }
+
+    if (nonRetryablePattern.test(combined)) {
+      return false;
+    }
+  }
+
+  if (err instanceof Error && nonRetryablePattern.test(err.message)) {
+    return false;
+  }
+
+  return true;
+}
+
+function toSyncError(
+  contextMessage: string,
+  err: { code?: string; status?: number; message?: string; details?: string }
+): SyncServiceError {
+  if (isMissingTableError(err)) {
+    return new SyncServiceError(MISSING_TABLE_TR_MESSAGE, {
+      code: err.code ?? 'PGRST205',
+      status: err.status ?? 404,
+      details: err.details,
+      retryable: false,
+    });
+  }
+
+  const rawMessage = err.message ?? 'Bilinmeyen senkronizasyon hatası';
+  const retryable = isRetryableSyncError(err);
+  return new SyncServiceError(`${contextMessage}: ${rawMessage}`, {
+    code: err.code,
+    status: err.status,
+    details: err.details,
+    retryable,
+  });
+}
+
 export function isSecretSupabaseKey(key: string): boolean {
-  return key.trim().startsWith('sb_secret_');
+  const trimmed = key.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed.startsWith('sb_secret_')) {
+    return true;
+  }
+
+  const parts = trimmed.split('.');
+  if (parts.length === 3 && parts[1]) {
+    try {
+      let base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (base64.length % 4 !== 0) {
+        base64 += '=';
+      }
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const payload = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+      if (payload.role === 'service_role') {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 export function isMissingTableError(err: unknown): boolean {
@@ -318,18 +438,48 @@ export async function rpcAdjustStock(
   });
 
   if (error) {
-    throw new Error(`Stok güncelleme RPC hatası: ${error.message}`);
+    throw toSyncError('Stok güncelleme RPC hatası', error);
   }
 
   const result = data as AdjustRpcResult | null;
   if (!result || !result.variant || !result.movement) {
-    throw new Error('RPC yanıtı beklenen varyant ve hareket verisini döndürmedi.');
+    throw new SyncServiceError('RPC yanıtı beklenen varyant ve hareket verisini döndürmedi.', {
+      retryable: false,
+    });
   }
 
   return {
     variant: rowToVariant(result.variant),
     movement: rowToMovement(result.movement),
   };
+}
+
+export async function insertInitMovementCloud(
+  config: CloudConfig,
+  movement: StockMovement
+): Promise<StockMovement> {
+  const client = getSupabaseClient(config);
+  const row = movementToRow({
+    ...movement,
+    storeCode: config.storeCode,
+    type: 'init',
+  });
+
+  const payloadRow = UUID_RE.test(row.id) ? row : (({ id: _omit, ...rest }) => rest)(row);
+
+  const { data, error } = await client
+    .from('stock_movements')
+    .upsert(payloadRow, { onConflict: 'id', ignoreDuplicates: true })
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    throw toSyncError('Başlangıç stok hareketi kaydedilemedi', error);
+  }
+
+  return data
+    ? rowToMovement(data as StockMovementRow)
+    : { ...movement, storeCode: config.storeCode, type: 'init' };
 }
 
 export async function upsertVariantCloud(
@@ -346,7 +496,56 @@ export async function upsertVariantCloud(
     .single();
 
   if (error) {
-    throw new Error(`Varyant kaydedilemedi: ${error.message}`);
+    throw toSyncError('Varyant kaydedilemedi', error);
+  }
+
+  return rowToVariant(data as StockVariantRow);
+}
+
+export async function updateVariantFieldsCloud(
+  config: CloudConfig,
+  id: string,
+  patch: Partial<
+    Pick<
+      StockVariant,
+      | 'series'
+      | 'model'
+      | 'storage'
+      | 'colorName'
+      | 'colorHex'
+      | 'skuCode'
+      | 'minStock'
+      | 'barcodes'
+      | 'updatedAt'
+      | 'updatedBy'
+    >
+  >
+): Promise<StockVariant> {
+  const client = getSupabaseClient(config);
+  const dbPatch: Record<string, unknown> = {
+    updated_at: patch.updatedAt ?? new Date().toISOString(),
+  };
+
+  if (patch.series !== undefined) dbPatch.series = patch.series;
+  if (patch.model !== undefined) dbPatch.model = patch.model;
+  if (patch.storage !== undefined) dbPatch.storage = patch.storage;
+  if (patch.colorName !== undefined) dbPatch.color_name = patch.colorName;
+  if (patch.colorHex !== undefined) dbPatch.color_hex = patch.colorHex;
+  if ('skuCode' in patch) dbPatch.sku_code = patch.skuCode ?? null;
+  if (patch.minStock !== undefined) dbPatch.min_stock = patch.minStock;
+  if (patch.barcodes !== undefined) dbPatch.barcodes = patch.barcodes;
+  if (patch.updatedBy !== undefined) dbPatch.updated_by = patch.updatedBy;
+
+  const { data, error } = await client
+    .from('stock_variants')
+    .update(dbPatch)
+    .eq('id', id)
+    .eq('store_code', config.storeCode)
+    .select()
+    .single();
+
+  if (error) {
+    throw toSyncError('Varyant bilgileri güncellenemedi', error);
   }
 
   return rowToVariant(data as StockVariantRow);
@@ -362,7 +561,24 @@ export async function deleteVariantCloud(config: CloudConfig, id: string): Promi
     .eq('store_code', config.storeCode);
 
   if (error) {
-    throw new Error(`Varyant silinemedi: ${error.message}`);
+    throw toSyncError('Varyant silinemedi', error);
+  }
+}
+
+export async function deleteVariantsByIdsCloud(config: CloudConfig, ids: string[]): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const client = getSupabaseClient(config);
+
+  const { error } = await client
+    .from('stock_variants')
+    .delete()
+    .eq('store_code', config.storeCode)
+    .in('id', ids);
+
+  if (error) {
+    throw toSyncError('Varyantlar silinemedi', error);
   }
 }
 
@@ -376,60 +592,118 @@ export async function deleteModelCloud(config: CloudConfig, model: string): Prom
     .eq('model', model);
 
   if (error) {
-    throw new Error(`Model silinemedi: ${error.message}`);
+    throw toSyncError('Model silinemedi', error);
   }
+}
+
+function dedupeVariantRowsForCloud(
+  variants: StockVariant[],
+  storeCode: string
+): Array<Omit<StockVariantRow, 'id'>> {
+  const seen = new Set<string>();
+  const rows: Array<Omit<StockVariantRow, 'id'>> = [];
+
+  for (const variant of variants) {
+    const key = `${variant.model.trim().toLocaleLowerCase('tr-TR')}::${variant.storage.trim().toLocaleLowerCase('tr-TR')}::${variant.colorName.trim().toLocaleLowerCase('tr-TR')}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const { id: _ignoredId, ...rowWithoutId } = variantToRow({
+      ...variant,
+      storeCode,
+    });
+    rows.push(rowWithoutId);
+  }
+
+  return rows;
 }
 
 export async function uploadSeedToCloud(
   config: CloudConfig,
   variants: StockVariant[],
   movements: StockMovement[]
-): Promise<void> {
+): Promise<{ variants: StockVariant[]; movements: StockMovement[] }> {
   const client = getSupabaseClient(config);
+  const variantRows = dedupeVariantRowsForCloud(variants, config.storeCode);
 
-  const variantRows = variants.map((v) => {
-    const { id: _ignoredId, ...rowWithoutId } = variantToRow({
-      ...v,
-      storeCode: config.storeCode,
+  if (variantRows.length === 0) {
+    return { variants: [], movements: [] };
+  }
+
+  const { data: savedVariants, error: variantsError } = await client
+    .from('stock_variants')
+    .upsert(variantRows, { onConflict: 'store_code,model,storage,color_name' })
+    .select();
+
+  if (variantsError) {
+    throw toSyncError('Buluta varyant yükleme hatası', variantsError);
+  }
+
+  const reconciledVariants = ((savedVariants ?? []) as StockVariantRow[]).map(rowToVariant);
+  const idByKey = new Map<string, string>();
+  for (const v of reconciledVariants) {
+    idByKey.set(`${v.model}::${v.storage}::${v.colorName}`, v.id);
+  }
+
+  let reconciledMovements: StockMovement[] = [];
+  if (movements.length > 0) {
+    const movementRows = movements.map((m) => {
+      const key = `${m.modelSnapshot}::${m.storageSnapshot}::${m.colorSnapshot}`;
+      const resolvedVariantId = idByKey.get(key) ?? m.variantId;
+      const row = movementToRow({
+        ...m,
+        storeCode: config.storeCode,
+        variantId: resolvedVariantId,
+      });
+      return UUID_RE.test(row.id) ? row : (({ id: _omit, ...rest }) => rest)(row);
     });
-    return rowWithoutId;
-  });
 
-  if (variantRows.length > 0) {
-    const { data: savedVariants, error: variantsError } = await client
-      .from('stock_variants')
-      .upsert(variantRows, { onConflict: 'store_code,model,storage,color_name' })
+    const { data: savedMovements, error: movementsError } = await client
+      .from('stock_movements')
+      .upsert(movementRows, { onConflict: 'id', ignoreDuplicates: true })
       .select();
 
-    if (variantsError) {
-      throw new Error(`Buluta varyant yükleme hatası: ${variantsError.message}`);
+    if (movementsError) {
+      throw toSyncError('Buluta hareket yükleme hatası', movementsError);
     }
 
-    const idByKey = new Map<string, string>();
-    for (const row of (savedVariants ?? []) as StockVariantRow[]) {
-      idByKey.set(`${row.model}::${row.storage}::${row.color_name}`, row.id);
-    }
-
-    if (movements.length > 0) {
-      const movementRows = movements.map((m) => {
-        const key = `${m.modelSnapshot}::${m.storageSnapshot}::${m.colorSnapshot}`;
-        const resolvedVariantId = idByKey.get(key) ?? m.variantId;
-        return movementToRow({
-          ...m,
-          storeCode: config.storeCode,
-          variantId: resolvedVariantId,
-        });
-      });
-
-      const { error: movementsError } = await client
-        .from('stock_movements')
-        .upsert(movementRows, { onConflict: 'id', ignoreDuplicates: true });
-
-      if (movementsError) {
-        throw new Error(`Buluta hareket yükleme hatası: ${movementsError.message}`);
-      }
-    }
+    reconciledMovements = ((savedMovements ?? []) as StockMovementRow[]).map(rowToMovement);
   }
+
+  return {
+    variants: reconciledVariants,
+    movements: reconciledMovements.length > 0 ? reconciledMovements : movements,
+  };
+}
+
+export async function replaceStoreInventoryCloud(
+  config: CloudConfig,
+  variants: StockVariant[],
+  movements: StockMovement[]
+): Promise<{ variants: StockVariant[]; movements: StockMovement[] }> {
+  const client = getSupabaseClient(config);
+  const uploaded = await uploadSeedToCloud(config, variants, movements);
+  const keepIds = new Set(uploaded.variants.map((v) => v.id));
+
+  const { data: existingRows, error: listError } = await client
+    .from('stock_variants')
+    .select('id')
+    .eq('store_code', config.storeCode);
+
+  if (listError) {
+    throw toSyncError('Mevcut bulut varyantları okunamadı', listError);
+  }
+
+  const obsoleteIds = ((existingRows ?? []) as Array<{ id: string }>)
+    .map((r) => r.id)
+    .filter((id) => !keepIds.has(id));
+
+  if (obsoleteIds.length > 0) {
+    await deleteVariantsByIdsCloud(config, obsoleteIds);
+  }
+
+  return fetchStoreSnapshot(config);
 }
 
 export function subscribeToStore(
@@ -437,9 +711,12 @@ export function subscribeToStore(
   staffName: string,
   clientId: string,
   callbacks: StoreRealtimeCallbacks
-): () => void {
+): { unsubscribe: () => void; updatePresenceName: (nextStaffName: string) => void } {
   const client = getSupabaseClient(config);
   const channelName = `store:${config.storeCode}`;
+  let currentStaffName = staffName;
+  let isSubscribed = false;
+  let unsubscribed = false;
 
   const channel: RealtimeChannel = client.channel(channelName, {
     config: {
@@ -458,12 +735,18 @@ export function subscribeToStore(
     (payload) => {
       if (payload.eventType === 'DELETE') {
         const oldRow = payload.old as Partial<StockVariantRow> | null;
+        if (oldRow?.store_code && oldRow.store_code !== config.storeCode) {
+          return;
+        }
         callbacks.onVariantChange('DELETE', null, oldRow?.id);
         return;
       }
 
       const newRow = payload.new as StockVariantRow | null;
       if (newRow && newRow.id) {
+        if (newRow.store_code && newRow.store_code !== config.storeCode) {
+          return;
+        }
         callbacks.onVariantChange(
           payload.eventType === 'INSERT' ? 'INSERT' : 'UPDATE',
           rowToVariant(newRow)
@@ -483,6 +766,9 @@ export function subscribeToStore(
     (payload) => {
       const newRow = payload.new as StockMovementRow | null;
       if (newRow && newRow.id) {
+        if (newRow.store_code && newRow.store_code !== config.storeCode) {
+          return;
+        }
         callbacks.onMovementInsert(rowToMovement(newRow));
       }
     }
@@ -519,9 +805,10 @@ export function subscribeToStore(
 
   channel.subscribe((status, err) => {
     if (status === 'SUBSCRIBED') {
+      isSubscribed = true;
       callbacks.onStatusChange('synced');
       void channel.track({
-        staffName,
+        staffName: currentStaffName,
         clientId,
         lastSeen: new Date().toISOString(),
       });
@@ -529,6 +816,7 @@ export function subscribeToStore(
     }
 
     if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      isSubscribed = false;
       callbacks.onStatusChange(
         'error',
         err?.message ?? 'Canlı senkronizasyon bağlantısı kesildi.'
@@ -537,100 +825,42 @@ export function subscribeToStore(
     }
 
     if (status === 'CLOSED') {
-      callbacks.onStatusChange('offline');
+      isSubscribed = false;
+      if (!unsubscribed) {
+        callbacks.onStatusChange('offline');
+      }
     }
   });
 
-  return () => {
-    void client.removeChannel(channel);
+  return {
+    updatePresenceName: (nextStaffName: string) => {
+      currentStaffName = nextStaffName;
+      if (!isSubscribed || unsubscribed) {
+        return;
+      }
+      try {
+        void channel.track({
+          staffName: currentStaffName,
+          clientId,
+          lastSeen: new Date().toISOString(),
+        });
+      } catch {
+        // Kanal hazır değilse sonraki presence sync'te güncellenir.
+      }
+    },
+    unsubscribe: () => {
+      unsubscribed = true;
+      isSubscribed = false;
+      void client.removeChannel(channel);
+    },
   };
-}
-
-function toBase64Url(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(encoded: string): string {
-  let base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
-  while (base64.length % 4 !== 0) {
-    base64 += '=';
-  }
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new TextDecoder().decode(bytes);
-}
-
-/**
- * 2. cihazın tek dokunuşla bağlanabilmesi için CloudConfig bilgisini `#connect=` hash'ine kodlar.
- */
-export function encodeConnectHash(config: CloudConfig): string {
-  const compactPayload = {
-    u: config.url.trim().replace(/\/+$/, ''),
-    k: config.anonKey.trim(),
-    s: config.storeCode.trim() || DEFAULT_STORE_CODE,
-  };
-  return `#connect=${toBase64Url(JSON.stringify(compactPayload))}`;
-}
-
-/**
- * URL hash içindeki `#connect=` verisini CloudConfig nesnesine çözer.
- */
-export function parseConnectHash(hash: string): CloudConfig | null {
-  try {
-    const trimmed = hash.trim();
-    const match = trimmed.match(/#?connect=([A-Za-z0-9\-_]+)/);
-    if (!match) {
-      return null;
-    }
-
-    const decoded = fromBase64Url(match[1]);
-    const parsed = JSON.parse(decoded) as Record<string, unknown>;
-    const url =
-      typeof parsed.u === 'string'
-        ? parsed.u
-        : typeof parsed.url === 'string'
-          ? parsed.url
-          : '';
-    const anonKey =
-      typeof parsed.k === 'string'
-        ? parsed.k
-        : typeof parsed.anonKey === 'string'
-          ? parsed.anonKey
-          : '';
-    const storeCode =
-      typeof parsed.s === 'string'
-        ? parsed.s
-        : typeof parsed.storeCode === 'string'
-          ? parsed.storeCode
-          : DEFAULT_STORE_CODE;
-
-    if (!url.trim() || !anonKey.trim() || !storeCode.trim()) {
-      return null;
-    }
-
-    return {
-      url: url.trim().replace(/\/+$/, ''),
-      anonKey: anonKey.trim(),
-      storeCode: storeCode.trim(),
-      enabled: true,
-    };
-  } catch {
-    return null;
-  }
 }
 
 const LOCAL_BROADCAST_CHANNEL = 'samsung_stok_sync_v1';
 
 export function createLocalBroadcastSync(
   clientId: string,
+  storeCode: string,
   onRemoteChange: () => void
 ): { notifyChange: () => void; close: () => void } {
   if (typeof BroadcastChannel === 'undefined') {
@@ -641,8 +871,12 @@ export function createLocalBroadcastSync(
   }
 
   const channel = new BroadcastChannel(LOCAL_BROADCAST_CHANNEL);
-  channel.onmessage = (event: MessageEvent<{ senderId?: string }>) => {
-    if (event.data?.senderId && event.data.senderId !== clientId) {
+  channel.onmessage = (event: MessageEvent<{ senderId?: string; storeCode?: string }>) => {
+    if (
+      event.data?.senderId &&
+      event.data.senderId !== clientId &&
+      event.data.storeCode === storeCode
+    ) {
       onRemoteChange();
     }
   };
@@ -650,7 +884,7 @@ export function createLocalBroadcastSync(
   return {
     notifyChange: () => {
       try {
-        channel.postMessage({ senderId: clientId, ts: Date.now() });
+        channel.postMessage({ senderId: clientId, storeCode, ts: Date.now() });
       } catch {
         // Kanal kapanmış olabilir.
       }
