@@ -729,11 +729,7 @@ export function ScannerModal({
             <p className="relative z-10 mt-4 rounded-full bg-slate-950/80 px-3.5 py-1.5 text-center text-xs font-semibold text-slate-200 backdrop-blur-md ring-1 ring-white/10">
               {isStarting
                 ? 'Arka kamera başlatılıyor...'
-                : bindTargetVariant
-                  ? 'Sadece orta çerçeve (+%20) taranır • 13 haneli EAN barkodunu hizalayın'
-                  : serialMode && mode !== 'lookup'
-                    ? `Seri Mod Aktif • Orta çerçeveyi (+%20) art arda okutun (${mode === 'sale' ? '-1 Satış' : '+1 Giriş'})`
-                    : 'Sadece orta çerçeve (+%20) taranır • 8806... EAN barkodunu hizalayın'}
+                : '13 haneli EAN barkodunu hizalayın'}
             </p>
           </div>
         )}

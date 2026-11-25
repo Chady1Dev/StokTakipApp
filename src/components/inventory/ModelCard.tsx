@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Barcode, ChevronDown, Minus, Plus, Trash2 } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
+import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 export interface ModelCardProps {
   model: string;
@@ -181,7 +182,7 @@ export function ModelCard({
       {effectiveExpanded && (
         <div className="border-t border-slate-100 dark:border-slate-800/80">
           {/* Depolama Filtre Sekmeleri */}
-          <div className="px-4 py-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-slate-50/60 dark:bg-[#1B2438]/30">
+          <HorizontalScrollStrip className="px-4 py-2.5 flex items-center gap-1.5 bg-slate-50/60 dark:bg-[#1B2438]/30">
             <button
               type="button"
               onClick={() => setSelectedStorage('Tümü')}
@@ -211,7 +212,7 @@ export function ModelCard({
                 </button>
               );
             })}
-          </div>
+          </HorizontalScrollStrip>
 
           {/* Renk Grupları (İçinde Düşük GB -> Yüksek GB) */}
           <div className="p-3 space-y-2.5">
@@ -323,16 +324,16 @@ export function ModelCard({
             ))}
           </div>
 
-          {/* Modeli Sil Alt Çubuğu */}
-          <div className="px-3 pb-3 pt-0.5 flex justify-end">
+          {/* Modeli Kaldır Alt Çubuğu (Kompakt) */}
+          <div className="px-3 pb-2.5 pt-0 flex justify-end">
             <button
               type="button"
               onClick={() => onRequestDeleteModel(model, variants.length, totalUnits)}
-              aria-label={`${model} modelini sil`}
-              className="min-h-[38px] px-3 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 inline-flex items-center gap-1.5 transition-colors"
+              aria-label={`${model} modelini kaldır`}
+              className="min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50/70 dark:hover:bg-rose-500/10 inline-flex items-center gap-1 transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Modeli Sil</span>
+              <Trash2 className="w-3 h-3" />
+              <span>Modeli Kaldır</span>
             </button>
           </div>
         </div>

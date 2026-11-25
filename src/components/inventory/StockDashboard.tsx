@@ -5,6 +5,7 @@ import { useInventory } from '../../store/InventoryContext';
 import { normalizeTurkish } from '../../utils/colors';
 import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
 import { getCatalogModelRank } from '../../data/samsungCatalog';
+import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 import { ModelCard } from './ModelCard';
 
 export interface StockDashboardProps {
@@ -268,7 +269,7 @@ export function StockDashboard({
       </div>
 
       {/* Seri & Durum Filtreleri */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      <HorizontalScrollStrip className="flex items-center gap-1.5 pb-0.5">
         {filterChips.map((chip) => {
           const active = activeFilter === chip.id;
           return (
@@ -301,7 +302,7 @@ export function StockDashboard({
             </button>
           );
         })}
-      </div>
+      </HorizontalScrollStrip>
 
       {/* Kompakt 3'lü KPI Satırı */}
       <div className="grid grid-cols-3 gap-2">
@@ -505,12 +506,12 @@ export function StockDashboard({
         </div>
       )}
 
-      {/* Tüm Modeli Silme Onay Diyaloğu */}
+      {/* Tüm Modeli Kaldırma Onay Diyaloğu */}
       {pendingDeleteModel && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Model silme onayı"
+          aria-label="Model kaldırma onayı"
           onClick={() => {
             if (!isDeletingModel) {
               setPendingDeleteModel(null);
@@ -525,7 +526,7 @@ export function StockDashboard({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Model kalıcı olarak silinecektir</span>
+                <span>Model stoktan kaldırılacaktır</span>
               </span>
 
               <button
@@ -545,7 +546,7 @@ export function StockDashboard({
               </h3>
               <p className="mt-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
                 Bu modele ait tüm renk ve GB kayıtları ({pendingDeleteModel.variantCount} seçenek •{' '}
-                {pendingDeleteModel.totalUnits} adet) silinsin mi?
+                {pendingDeleteModel.totalUnits} adet) kaldırılsın mı?
               </p>
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 Geçmiş satış hareketleri raporlarda korunur.
@@ -568,7 +569,7 @@ export function StockDashboard({
                 onClick={() => void handleConfirmDeleteModel()}
                 className="min-h-[46px] px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 text-white text-sm font-extrabold shadow-sm disabled:opacity-50"
               >
-                {isDeletingModel ? 'Siliniyor...' : 'Evet, Modeli Sil'}
+                {isDeletingModel ? 'Kaldırılıyor...' : 'Evet, Modeli Kaldır'}
               </button>
             </div>
           </div>

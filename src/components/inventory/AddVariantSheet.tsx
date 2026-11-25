@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Minus, Plus, X } from 'lucide-react';
+import { Minus, Plus, Search, X } from 'lucide-react';
 import type { SeriesName } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { SAMSUNG_COLOR_PRESETS, normalizeTurkish, resolveColorHex } from '../../utils/colors';
 import { inferSeriesFromModel } from '../../utils/noteParser';
 import { CATALOG_SERIES, SAMSUNG_MODEL_CATALOG } from '../../data/samsungCatalog';
+import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 export interface AddVariantSheetProps {
   isOpen: boolean;
@@ -213,13 +214,18 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
                 ))}
               </div>
             )}
-            <input
-              type="text"
-              value={model}
-              onChange={(e) => handleModelChange(e.target.value)}
-              placeholder="Model ara veya yeni model adı yazın..."
-              className="w-full min-h-[42px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold"
-            />
+            <div className="p-[2px] rounded-2xl bg-gradient-to-r from-[#2563EB] via-[#8B5CF6] to-[#EC4899] shadow-sm shadow-indigo-500/20">
+              <div className="relative flex items-center rounded-[14px] bg-white dark:bg-[#131A2A]">
+                <Search className="w-4 h-4 text-[#2563EB] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={model}
+                  onChange={(e) => handleModelChange(e.target.value)}
+                  placeholder="Model ara veya yeni model adı yazın..."
+                  className="w-full min-h-[42px] pl-10 pr-3.5 rounded-[14px] bg-transparent text-sm font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
 
           {/* Kapasite */}
@@ -250,7 +256,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
               Renk
             </label>
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1.5">
+            <HorizontalScrollStrip className="flex items-center gap-1.5 pb-1.5">
               {SAMSUNG_COLOR_PRESETS.map((preset) => {
                 const active = colorName.toLocaleLowerCase('tr-TR') === preset.name.toLocaleLowerCase('tr-TR');
                 return (
@@ -272,7 +278,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
                   </button>
                 );
               })}
-            </div>
+            </HorizontalScrollStrip>
             <div className="mt-1.5 flex items-center gap-2">
               <span
                 className="w-8 h-8 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/20"

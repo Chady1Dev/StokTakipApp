@@ -581,14 +581,19 @@ export function BindBarcodeSheet({
                     })()}
                   </div>
                 )}
-                <input
-                  id="new-variant-model"
-                  type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="Model ara veya yazın (ör. Galaxy S26 Ultra)"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1428A0] focus:outline-none focus:ring-2 focus:ring-[#1428A0]/20 dark:border-slate-700 dark:bg-[#1B2438] dark:text-white dark:placeholder:text-slate-500"
-                />
+                <div className="rounded-xl bg-gradient-to-r from-[#2563EB] via-[#8B5CF6] to-[#EC4899] p-[2px] shadow-sm shadow-indigo-500/20">
+                  <div className="relative flex items-center rounded-[10px] bg-white dark:bg-[#131A2A]">
+                    <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+                    <input
+                      id="new-variant-model"
+                      type="text"
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="Model ara veya yazın (ör. Galaxy S26 Ultra)"
+                      className="w-full rounded-[10px] bg-transparent pl-9 pr-3.5 py-2.5 text-sm font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-500"
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* Depolama Seçimi */}
