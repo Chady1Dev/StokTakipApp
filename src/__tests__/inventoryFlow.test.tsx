@@ -198,11 +198,13 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /Tarayıcıyı kapat/i }));
 
     expect(await screen.findByRole('heading', { name: 'Galaxy S26 Edge' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Edge/i }));
     const edgeMinusBtn = screen.getByRole('button', {
       name: /Galaxy S26 Edge 256 GB Siyah satış/i,
     });
     expect(within(edgeMinusBtn.parentElement!).getByText('4')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Ultra/i }));
     const ultraMinusBtn = screen.getByRole('button', {
       name: /Galaxy S26 Ultra 512 GB Siyah satış/i,
     });
@@ -253,5 +255,30 @@ describe('Inventory & Barcode Scanner integration flows', () => {
 
     expect(screen.queryByRole('dialog', { name: 'Yeni danışman ekle' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Deniz' })).toBeInTheDocument();
+  });
+
+  it('collapses Stock model cards as accordions and orders variants by Color > GB ascending', () => {
+    render(<App />);
+
+    const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
+    expect(feHeader).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByRole('button', { name: /Galaxy S26 FE 128 GB Siyah satış/i })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(feHeader);
+    expect(feHeader).toHaveAttribute('aria-expanded', 'true');
+
+    const feCard = feHeader.closest('section')!;
+    const saleButtons = within(feCard).getAllByRole('button', {
+      name: /Galaxy S26 FE .* satış/i,
+    });
+    expect(saleButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
+      'Galaxy S26 FE 256 GB Açık Mavi satış',
+      'Galaxy S26 FE 128 GB Siyah satış',
+      'Galaxy S26 FE 256 GB Siyah satış',
+      'Galaxy S26 FE 128 GB Su Yeşili satış',
+      'Galaxy S26 FE 256 GB Su Yeşili satış',
+    ]);
   });
 });
