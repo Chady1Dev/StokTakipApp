@@ -20,7 +20,7 @@ describe('reportFormatter', () => {
         minStock: 2,
         barcodes: ['8806095100188'],
         updatedAt: '2026-05-15T10:00:00.000Z',
-        updatedBy: 'Mert',
+        updatedBy: 'Sefa',
       },
       {
         id: 'v-2',
@@ -34,7 +34,7 @@ describe('reportFormatter', () => {
         minStock: 2,
         barcodes: ['8806095100171'],
         updatedAt: '2026-05-15T10:05:00.000Z',
-        updatedBy: 'Selin',
+        updatedBy: 'Gül',
       },
       {
         id: 'v-3',
@@ -48,7 +48,7 @@ describe('reportFormatter', () => {
         minStock: 2,
         barcodes: ['8806095100201'],
         updatedAt: '2026-05-15T10:10:00.000Z',
-        updatedBy: 'Mert',
+        updatedBy: 'Sefa',
       },
       {
         id: 'v-4',
@@ -62,7 +62,7 @@ describe('reportFormatter', () => {
         minStock: 2,
         barcodes: ['8806095200018'],
         updatedAt: '2026-05-15T10:15:00.000Z',
-        updatedBy: 'Selin',
+        updatedBy: 'Gül',
       },
     ];
 
@@ -79,7 +79,7 @@ describe('reportFormatter', () => {
     expect(report).toContain('Gümüş: *5*');
   });
 
-  it('summarizes daily sales count and staff breakdown (Mert & Selin), ignoring non-sales and other days', () => {
+  it('summarizes daily sales count and staff breakdown (Sefa & Gül), ignoring non-sales and other days', () => {
     const targetDay = new Date(2026, 4, 15, 16, 0, 0, 0);
     const todayMorning = new Date(2026, 4, 15, 10, 30, 0, 0).toISOString();
     const todayNoon = new Date(2026, 4, 15, 12, 45, 0, 0).toISOString();
@@ -99,7 +99,7 @@ describe('reportFormatter', () => {
         prevQty: 12,
         newQty: 11,
         imeiNote: '354812091234567',
-        staffName: 'Mert',
+        staffName: 'Sefa',
         createdAt: todayAfternoon,
       },
       {
@@ -113,7 +113,7 @@ describe('reportFormatter', () => {
         delta: -1,
         prevQty: 11,
         newQty: 10,
-        staffName: 'Selin',
+        staffName: 'Gül',
         createdAt: todayNoon,
       },
       {
@@ -127,7 +127,7 @@ describe('reportFormatter', () => {
         delta: -1,
         prevQty: 9,
         newQty: 8,
-        staffName: 'Mert',
+        staffName: 'Sefa',
         createdAt: todayMorning,
       },
       {
@@ -141,7 +141,7 @@ describe('reportFormatter', () => {
         delta: 4,
         prevQty: 8,
         newQty: 12,
-        staffName: 'Mert',
+        staffName: 'Sefa',
         createdAt: todayMorning,
       },
       {
@@ -155,7 +155,7 @@ describe('reportFormatter', () => {
         delta: -1,
         prevQty: 4,
         newQty: 3,
-        staffName: 'Selin',
+        staffName: 'Gül',
         createdAt: yesterday,
       },
     ];
@@ -164,8 +164,8 @@ describe('reportFormatter', () => {
 
     expect(summary).toContain('Samsung Standı Günlük Satış Özeti');
     expect(summary).toContain('Toplam Satılan: *3 adet*');
-    expect(summary).toContain('• Mert: *2 adet*');
-    expect(summary).toContain('• Selin: *1 adet*');
+    expect(summary).toContain('• Sefa: *2 adet*');
+    expect(summary).toContain('• Gül: *1 adet*');
     expect(summary).toContain('Galaxy S26 Ultra');
     expect(summary).toContain('[IMEI: 354812091234567]');
     expect(summary).not.toContain('Galaxy Z Fold7');
@@ -185,7 +185,7 @@ describe('reportFormatter', () => {
         delta: 2,
         prevQty: 10,
         newQty: 12,
-        staffName: 'Mert',
+        staffName: 'Sefa',
         createdAt: new Date(2026, 4, 15, 10, 0, 0, 0).toISOString(),
       },
     ];

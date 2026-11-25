@@ -64,7 +64,7 @@ function getMovementBadge(m: StockMovement): {
 }
 
 export function MovementsView() {
-  const { movements, variants, adjustStock } = useInventory();
+  const { movements, variants, staffList, adjustStock } = useInventory();
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('today');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [staffFilter, setStaffFilter] = useState<string>('Tümü');
@@ -101,14 +101,14 @@ export function MovementsView() {
   }, [movements]);
 
   const staffOptions = useMemo(() => {
-    const set = new Set<string>(['Mert', 'Selin']);
+    const set = new Set<string>(staffList);
     for (const m of movements) {
       if (m.staffName) {
         set.add(m.staffName);
       }
     }
     return ['Tümü', ...Array.from(set)];
-  }, [movements]);
+  }, [movements, staffList]);
 
   const filteredMovements = useMemo(() => {
     const now = new Date();

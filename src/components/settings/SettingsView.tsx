@@ -3,27 +3,26 @@ import {
   Check,
   Cloud,
   Download,
+  Lock,
   Moon,
   RefreshCw,
   RotateCcw,
   Sun,
   Upload,
   UserCheck,
+  UserPlus,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
 
-export interface SettingsViewProps {
-  onOpenCloudSync: () => void;
-}
-
-const PRESET_STAFF = ['Sefa', 'Gül'];
-
-export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
+export function SettingsView() {
   const {
     staffName,
+    staffList,
     setStaffName,
+    addStaffMember,
     theme,
     toggleTheme,
     soundEnabled,
@@ -36,24 +35,44 @@ export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
     resetToSeedData,
   } = useInventory();
 
-  const [staffInput, setStaffInput] = useState(staffName);
-  const [staffSaved, setStaffSaved] = useState(false);
+  const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
+  const [newStaffName, setNewStaffName] = useState('');
   const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(
     null
   );
   const [confirmReset, setConfirmReset] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const newStaffInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setStaffInput(staffName);
-  }, [staffName]);
+    if (!isAddStaffOpen) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      newStaffInputRef.current?.focus();
+    }, 30);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsAddStaffOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isAddStaffOpen]);
 
-  const handleSaveStaff = (e: FormEvent) => {
+  const handleCreateStaff = (e: FormEvent) => {
     e.preventDefault();
-    setStaffName(staffInput);
-    setStaffSaved(true);
-    window.setTimeout(() => setStaffSaved(false), 1800);
+    const clean = newStaffName.trim();
+    if (!clean) {
+      return;
+    }
+    addStaffMember(clean);
+    setNewStaffName('');
+    setIsAddStaffOpen(false);
   };
 
   const handleExportBackup = () => {
@@ -119,15 +138,15 @@ export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          {PRESET_STAFF.map((name) => {
+        <div className="flex flex-wrap gap-2">
+          {staffList.map((name) => {
             const active = staffName === name;
             return (
               <button
                 key={name}
                 type="button"
                 onClick={() => setStaffName(name)}
-                className={`min-h-[42px] rounded-2xl text-xs font-extrabold border transition-colors ${
+                className={`min-h-[42px] px-4 rounded-2xl text-xs font-extrabold border flex-1 min-w-[90px] transition-colors ${
                   active
                     ? 'bg-[#1428A0] dark:bg-[#2962FF] text-white border-transparent shadow-xs'
                     : 'bg-slate-50 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700'
@@ -137,33 +156,22 @@ export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
               </button>
             );
           })}
-        </div>
 
-        <form onSubmit={handleSaveStaff} className="flex gap-2">
-          <input
-            type="text"
-            value={staffInput}
-            onChange={(e) => setStaffInput(e.target.value)}
-            placeholder="Farklı danışman adı..."
-            className="flex-1 min-w-0 min-h-[42px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold"
-          />
           <button
-            type="submit"
-            className="min-h-[42px] px-4 rounded-2xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-extrabold shrink-0 flex items-center gap-1"
+            type="button"
+            onClick={() => {
+              setNewStaffName('');
+              setIsAddStaffOpen(true);
+            }}
+            className="min-h-[42px] px-3.5 rounded-2xl text-xs font-extrabold border border-dashed border-[#1428A0]/40 dark:border-blue-400/40 bg-[#E8ECFA]/60 dark:bg-blue-500/10 text-[#1428A0] dark:text-blue-300 inline-flex items-center justify-center gap-1.5 shrink-0 active:scale-95 transition-transform"
           >
-            {staffSaved ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Kaydedildi</span>
-              </>
-            ) : (
-              <span>Kaydet</span>
-            )}
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Yeni</span>
           </button>
-        </form>
+        </div>
       </section>
 
-      {/* 2 Cihaz Canlı Senkronizasyon */}
+      {/* 2 Cihaz Canlı Senkronizasyon (Salt Okunur Durum) */}
       <section className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 p-4 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -231,27 +239,21 @@ export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
           </div>
         )}
 
-        <div className="flex gap-2">
-          {syncStatus.mode === 'cloud' && (
-            <button
-              type="button"
-              onClick={() => void handleFlushQueue()}
-              disabled={flushing}
-              className="min-h-[44px] px-3.5 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-800 dark:text-slate-100 text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 active:scale-95 transition-transform"
-            >
-              <RefreshCw className={`w-4 h-4 ${flushing ? 'animate-spin' : ''}`} />
-              <span>Şimdi Eşitle</span>
-            </button>
-          )}
-
+        {syncStatus.mode === 'cloud' && syncStatus.pendingCount > 0 && (
           <button
             type="button"
-            onClick={onOpenCloudSync}
-            className="flex-1 min-h-[44px] px-4 rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.99] transition-transform"
+            onClick={() => void handleFlushQueue()}
+            disabled={flushing}
+            className="w-full min-h-[44px] px-3.5 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-800 dark:text-slate-100 text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
           >
-            <Cloud className="w-4 h-4" />
-            <span>Bulut Ayarlarını Aç</span>
+            <RefreshCw className={`w-4 h-4 ${flushing ? 'animate-spin' : ''}`} />
+            <span>Bekleyen İşlemleri Eşitle</span>
           </button>
+        )}
+
+        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span>Bulut ayarları dış müdahaleye karşı korumalıdır.</span>
         </div>
       </section>
 
@@ -399,6 +401,82 @@ export function SettingsView({ onOpenCloudSync }: SettingsViewProps) {
           </div>
         )}
       </section>
+
+      {/* Yeni Danışman Ekle Penceresi */}
+      {isAddStaffOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Yeni danışman ekle"
+          onClick={() => setIsAddStaffOpen(false)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 animate-sheet-up"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-2xl bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 flex items-center justify-center shrink-0">
+                  <UserPlus className="w-4 h-4" />
+                </span>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-50">
+                  Yeni Danışman Ekle
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsAddStaffOpen(false)}
+                aria-label="Kapat"
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-500 dark:text-slate-400 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateStaff} className="mt-4 space-y-3.5">
+              <div>
+                <label
+                  htmlFor="new-staff-name-input"
+                  className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  İsim
+                </label>
+                <input
+                  id="new-staff-name-input"
+                  ref={newStaffInputRef}
+                  type="text"
+                  required
+                  maxLength={32}
+                  value={newStaffName}
+                  onChange={(e) => setNewStaffName(e.target.value)}
+                  placeholder="Örn: Deniz"
+                  className="w-full min-h-[44px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1428A0]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddStaffOpen(false)}
+                  className="min-h-[44px] rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-xs font-extrabold"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="submit"
+                  disabled={!newStaffName.trim()}
+                  className="min-h-[44px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Ekle</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
