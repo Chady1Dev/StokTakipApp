@@ -1364,6 +1364,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     setUndoEntry(null);
     setPendingOps([]);
     notifyLocalTabs();
+    if (cloudConfigRef.current.enabled) {
+      void uploadSeedToCloud(cloudConfigRef.current, seed.variants, seed.movements);
+    }
   }, [notifyLocalTabs]);
 
   const dismissUndo = useCallback(() => {
