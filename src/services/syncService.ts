@@ -981,19 +981,48 @@ function mapAuthErrorMessage(err: unknown): string {
   return message || 'Giriş yapılamadı. Bilgilerinizi kontrol edin.';
 }
 
-export async function getCloudSession(config: CloudConfig): Promise<CloudAuthUser | null> {
-  const client = getSupabaseClient(config);
-  const { data, error } = await client.auth.getSession();
-  if (error || !data.session?.user) {
-    return null;
+function isRetryableAuthError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return true;
   }
-  if (data.session.access_token) {
-    void client.realtime.setAuth(data.session.access_token);
+  if (!err || typeof err !== 'object') {
+    return false;
   }
-  return {
-    id: data.session.user.id,
-    email: data.session.user.email ?? '',
-  };
+  const e = err as { name?: string; status?: number; message?: string };
+  if (e.name === 'AuthRetryableFetchError') {
+    return true;
+  }
+  if (typeof e.status === 'number' && (e.status === 0 || e.status >= 500)) {
+    return true;
+  }
+  return /Failed to fetch|NetworkError|Load failed|fetch/i.test(String(e.message ?? ''));
+}
+
+export async function getCloudSession(
+  config: CloudConfig
+): Promise<{ user: CloudAuthUser | null; retryableError: boolean }> {
+  try {
+    const client = getSupabaseClient(config);
+    const { data, error } = await client.auth.getSession();
+    if (data.session?.user) {
+      if (data.session.access_token) {
+        void client.realtime.setAuth(data.session.access_token);
+      }
+      return {
+        user: {
+          id: data.session.user.id,
+          email: data.session.user.email ?? '',
+        },
+        retryableError: false,
+      };
+    }
+    if (error && isRetryableAuthError(error)) {
+      return { user: null, retryableError: true };
+    }
+    return { user: null, retryableError: false };
+  } catch (err) {
+    return { user: null, retryableError: isRetryableAuthError(err) };
+  }
 }
 
 export async function signInCloudWithPassword(
@@ -1041,14 +1070,15 @@ export async function signOutCloudSession(config: CloudConfig): Promise<void> {
 
 export function subscribeToAuthChanges(
   config: CloudConfig,
-  onChange: (user: CloudAuthUser | null) => void
+  onChange: (event: string, user: CloudAuthUser | null) => void
 ): () => void {
   const client = getSupabaseClient(config);
-  const { data } = client.auth.onAuthStateChange((_event, session) => {
+  const { data } = client.auth.onAuthStateChange((event, session) => {
     if (session?.access_token) {
       void client.realtime.setAuth(session.access_token);
     }
     onChange(
+      event,
       session?.user
         ? {
             id: session.user.id,
