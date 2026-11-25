@@ -5,6 +5,7 @@ import {
   Cloud,
   Download,
   Lock,
+  LogOut,
   Moon,
   RefreshCw,
   RotateCcw,
@@ -31,6 +32,8 @@ export function SettingsView() {
     toggleSound,
     cloudConfig,
     syncStatus,
+    authUser,
+    signOutCloud,
     reconnectCloud,
     flushPendingQueue,
     exportJsonBackup,
@@ -289,6 +292,27 @@ export function SettingsView() {
           <Lock className="w-3.5 h-3.5 shrink-0" />
           <span>Bulut ayarları dış müdahaleye karşı korumalıdır.</span>
         </div>
+
+        {authUser && (
+          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                Aktif Hesap
+              </p>
+              <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">
+                {authUser.email}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOutCloud()}
+              className="min-h-[40px] px-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Çıkış Yap</span>
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Uygulama Tercihleri */}

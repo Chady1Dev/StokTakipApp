@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { LoginScreen } from '../components/auth/LoginScreen';
 
 describe('Inventory & Barcode Scanner integration flows', () => {
   beforeEach(() => {
@@ -461,5 +462,46 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     fireEvent.change(fileInput, { target: { files: [invalidFile] } });
 
     expect(await screen.findByText('JSON formatı ayrıştırılamadı.')).toBeInTheDocument();
+  });
+
+  it('renders LoginScreen with xyz@teknosa.app placeholder, validates inputs, handles submit/errors, and exposes no sign-up UI', async () => {
+    const onSignIn = vi
+      .fn<(email: string, password: string) => Promise<{ ok: boolean; error?: string }>>()
+      .mockResolvedValueOnce({ ok: false, error: 'E-posta veya erişim anahtarı hatalı.' })
+      .mockResolvedValueOnce({ ok: true });
+
+    render(<LoginScreen onSignIn={onSignIn} storeCode="TEKNOSA-SAMSUNG-01" />);
+
+    const emailInput = screen.getByPlaceholderText('xyz@teknosa.app');
+    const passwordInput = screen.getByPlaceholderText('Erişim anahtarını girin...');
+    const submitBtn = screen.getByRole('button', { name: 'Giriş Yap' });
+
+    expect(emailInput).toBeInTheDocument();
+    expect(passwordInput).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Kayıt Ol|Hesap Oluştur/i })).not.toBeInTheDocument();
+
+    // Boş formda sunucuya istek gitmeden doğrulama hatası gösterilir
+    fireEvent.click(submitBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Lütfen danışman e-postasını veya kısa adını girin.'
+    );
+    expect(onSignIn).not.toHaveBeenCalled();
+
+    // Hatalı anahtar uyarısı gösterilir
+    fireEvent.change(emailInput, { target: { value: 'sefa@teknosa.app' } });
+    fireEvent.change(passwordInput, { target: { value: 'yanlis-sifre' } });
+    fireEvent.click(submitBtn);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'E-posta veya erişim anahtarı hatalı.'
+    );
+
+    // Doğru kimlik bilgileri iletilir
+    fireEvent.change(passwordInput, { target: { value: 'dogru-anahtar' } });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(onSignIn).toHaveBeenNthCalledWith(2, 'sefa@teknosa.app', 'dogru-anahtar');
+    });
   });
 });

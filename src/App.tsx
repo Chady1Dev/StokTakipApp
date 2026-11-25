@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { InventoryProvider } from './store/InventoryContext';
+import { Loader2, Smartphone } from 'lucide-react';
+import { InventoryProvider, useInventory } from './store/InventoryContext';
 import type { StockVariant } from './types/inventory';
+import { LoginScreen } from './components/auth/LoginScreen';
 import { Header } from './components/layout/Header';
 import { BottomNav, type NavTab } from './components/layout/BottomNav';
 import { UndoToast } from './components/layout/UndoToast';
@@ -13,11 +15,35 @@ import { SettingsView } from './components/settings/SettingsView';
 import { ScannerModal } from './components/scanner/ScannerModal';
 
 function AppShell() {
+  const { cloudConfig, authUser, authLoading, signInWithCredentials } = useInventory();
   const [activeTab, setActiveTab] = useState<NavTab>('stock');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [bindTargetVariant, setBindTargetVariant] = useState<StockVariant | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<StockVariant | null>(null);
   const [addVariantOpen, setAddVariantOpen] = useState(false);
+
+  if (cloudConfig.enabled && authLoading) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-4">
+        <div className="w-12 h-12 rounded-3xl bg-gradient-to-br from-[#1428A0] to-[#2962FF] text-white flex items-center justify-center shadow-md shadow-[#1428A0]/25 mb-3">
+          <Smartphone className="w-6 h-6" />
+        </div>
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
+          <Loader2 className="w-4 h-4 animate-spin text-[#1428A0] dark:text-blue-400" />
+          <span>Oturum kontrol ediliyor...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (cloudConfig.enabled && !authUser) {
+    return (
+      <LoginScreen
+        onSignIn={signInWithCredentials}
+        storeCode={cloudConfig.storeCode}
+      />
+    );
+  }
 
   const handleOpenGeneralScanner = () => {
     setBindTargetVariant(null);
