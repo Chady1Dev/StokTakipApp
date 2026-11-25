@@ -135,6 +135,7 @@ export interface InventoryContextValue {
   toggleSound: () => void;
   connectCloud: (config: CloudConfig) => Promise<{ ok: boolean; error?: string }>;
   disconnectCloud: () => void;
+  reconnectCloud: () => void;
   pushLocalToCloud: () => Promise<{ ok: boolean; error?: string }>;
   flushPendingQueue: () => Promise<void>;
   exportJsonBackup: () => string;
@@ -336,6 +337,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     return Array.isArray(raw) ? raw : [];
   });
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
     const raw = readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps);
     const initialPending = Array.isArray(raw) ? raw.length : 0;
@@ -363,6 +365,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const broadcastRef = useRef<ReturnType<typeof createLocalBroadcastSync> | null>(null);
   const realtimeHandleRef = useRef<ReturnType<typeof subscribeToStore> | null>(null);
   const isFlushingRef = useRef(false);
+  const isRealtimeSyncedRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
   const cloudNoticeRef = useRef<string | undefined>(undefined);
 
   // DOM dark class senkronizasyonu
@@ -587,6 +592,19 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const reconnectCloud = useCallback(() => {
+    clearReconnectTimer();
+    reconnectAttemptRef.current = 0;
+    setReconnectNonce((n) => n + 1);
+  }, [clearReconnectTimer]);
+
   // Aktif danışman değiştiğinde Realtime kanalını koparmadan presence bilgisini güncelle
   useEffect(() => {
     realtimeHandleRef.current?.updatePresenceName(staffName);
@@ -594,6 +612,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   // Supabase Realtime aboneliği + ilk snapshot + online / visibilitychange yenileme
   useEffect(() => {
+    clearReconnectTimer();
+    isRealtimeSyncedRef.current = false;
+
     if (!cloudConfig.enabled || !cloudConfig.url || !cloudConfig.anonKey) {
       setSyncStatus((prev) => ({
         ...prev,
@@ -615,6 +636,26 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     let realtimeHandle: ReturnType<typeof subscribeToStore> | null = null;
 
+    const scheduleBackoffReconnect = () => {
+      if (
+        cancelled ||
+        typeof window === 'undefined' ||
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        reconnectTimerRef.current !== null
+      ) {
+        return;
+      }
+      const delays = [2000, 4000, 8000, 15000];
+      const delay = delays[Math.min(reconnectAttemptRef.current, delays.length - 1)];
+      reconnectAttemptRef.current += 1;
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!cancelled) {
+          setReconnectNonce((n) => n + 1);
+        }
+      }, delay);
+    };
+
     setSyncStatus((prev) => ({
       ...prev,
       mode: 'cloud',
@@ -623,6 +664,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }));
 
     const refreshFromCloud = async () => {
+      if (!isRealtimeSyncedRef.current) {
+        reconnectCloud();
+        return;
+      }
       try {
         await flushPendingQueue();
         if (cancelled) {
@@ -638,6 +683,13 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           setVariants(snapshot.variants);
           setMovements(snapshot.movements);
         }
+        setSyncStatus((prev) => ({
+          ...prev,
+          mode: 'cloud',
+          state: 'synced',
+          lastSyncedAt: new Date().toISOString(),
+          errorMessage: undefined,
+        }));
       } catch {
         // Arka plan yenileme hatası ana kanalı bozmaz.
       }
@@ -711,6 +763,17 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             setSyncStatus((prev) => ({ ...prev, onlinePeers: peers }));
           },
           onStatusChange: (state, errorMessage) => {
+            if (cancelled) {
+              return;
+            }
+            if (state === 'synced') {
+              isRealtimeSyncedRef.current = true;
+              reconnectAttemptRef.current = 0;
+              clearReconnectTimer();
+            } else if (state === 'error' || state === 'offline') {
+              isRealtimeSyncedRef.current = false;
+              scheduleBackoffReconnect();
+            }
             setSyncStatus((prev) => ({
               ...prev,
               mode: 'cloud',
@@ -725,6 +788,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (cancelled) {
           return;
         }
+        isRealtimeSyncedRef.current = false;
         if (isMissingTableError(err)) {
           cloudNoticeRef.current = formatSupabaseError(err);
           setCloudConfig((prev) => ({ ...prev, enabled: false }));
@@ -736,6 +800,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
           errorMessage: formatSupabaseError(err, 'Bulut verisi alınamadı.'),
         }));
+        scheduleBackoffReconnect();
       }
     })();
 
@@ -761,6 +826,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      isRealtimeSyncedRef.current = false;
+      clearReconnectTimer();
       realtimeHandle?.unsubscribe();
       realtimeHandleRef.current = null;
       if (typeof window !== 'undefined') {
@@ -770,7 +837,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
-  }, [cloudConfig, flushPendingQueue]);
+  }, [cloudConfig, flushPendingQueue, reconnectNonce, clearReconnectTimer, reconnectCloud]);
 
   const adjustStock = useCallback(
     async (
@@ -1975,6 +2042,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     toggleSound,
     connectCloud,
     disconnectCloud,
+    reconnectCloud,
     pushLocalToCloud,
     flushPendingQueue,
     exportJsonBackup,

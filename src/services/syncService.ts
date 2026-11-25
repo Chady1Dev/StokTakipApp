@@ -718,6 +718,12 @@ export function subscribeToStore(
   let isSubscribed = false;
   let unsubscribed = false;
 
+  for (const existingChannel of client.getChannels()) {
+    if (existingChannel.topic === `realtime:${channelName}`) {
+      void client.removeChannel(existingChannel);
+    }
+  }
+
   const channel: RealtimeChannel = client.channel(channelName, {
     config: {
       presence: { key: clientId },
@@ -733,6 +739,9 @@ export function subscribeToStore(
       filter: `store_code=eq.${config.storeCode}`,
     },
     (payload) => {
+      if (unsubscribed) {
+        return;
+      }
       if (payload.eventType === 'DELETE') {
         const oldRow = payload.old as Partial<StockVariantRow> | null;
         if (oldRow?.store_code && oldRow.store_code !== config.storeCode) {
@@ -764,6 +773,9 @@ export function subscribeToStore(
       filter: `store_code=eq.${config.storeCode}`,
     },
     (payload) => {
+      if (unsubscribed) {
+        return;
+      }
       const newRow = payload.new as StockMovementRow | null;
       if (newRow && newRow.id) {
         if (newRow.store_code && newRow.store_code !== config.storeCode) {
@@ -775,6 +787,9 @@ export function subscribeToStore(
   );
 
   channel.on('presence', { event: 'sync' }, () => {
+    if (unsubscribed) {
+      return;
+    }
     const state = channel.presenceState<Record<string, unknown>>();
     const peers: OnlinePeer[] = [];
 
@@ -804,6 +819,9 @@ export function subscribeToStore(
   });
 
   channel.subscribe((status, err) => {
+    if (unsubscribed) {
+      return;
+    }
     if (status === 'SUBSCRIBED') {
       isSubscribed = true;
       callbacks.onStatusChange('synced');
@@ -826,9 +844,7 @@ export function subscribeToStore(
 
     if (status === 'CLOSED') {
       isSubscribed = false;
-      if (!unsubscribed) {
-        callbacks.onStatusChange('offline');
-      }
+      callbacks.onStatusChange('offline');
     }
   });
 
