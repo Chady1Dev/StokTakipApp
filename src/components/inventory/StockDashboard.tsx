@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Minus, PackageX, Plus, Search, Trash2, X } from 'lucide-react';
+import { ArrowRight, Minus, PackageX, Plus, Search, Tag, Trash2, Truck, X } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { normalizeTurkish } from '../../utils/colors';
 import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
+import { sanitizeNonNegativeInt } from '../../utils/validation';
 import { getCatalogModelRank } from '../../data/samsungCatalog';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 import { ModelCard } from './ModelCard';
@@ -11,6 +12,7 @@ import { ModelCard } from './ModelCard';
 export interface StockDashboardProps {
   onSelectVariant: (variant: StockVariant) => void;
   onOpenAddVariant: () => void;
+  onOpenPriceTracker: () => void;
   onOpenBindScanner: (variant: StockVariant) => void;
 }
 
@@ -35,6 +37,7 @@ function isSameCalendarDay(a: Date, b: Date): boolean {
 export function StockDashboard({
   onSelectVariant,
   onOpenAddVariant,
+  onOpenPriceTracker,
   onOpenBindScanner,
 }: StockDashboardProps) {
   const { variants, movements, adjustStock, deleteModel, soundEnabled } = useInventory();
@@ -44,6 +47,9 @@ export function StockDashboard({
     variant: StockVariant;
     delta: -1 | 1;
   } | null>(null);
+  const [deductType, setDeductType] = useState<'sale' | 'transfer'>('sale');
+  const [transferQty, setTransferQty] = useState(1);
+  const [transferNote, setTransferNote] = useState('');
   const [isConfirmingAdjust, setIsConfirmingAdjust] = useState(false);
   const [pendingDeleteModel, setPendingDeleteModel] = useState<{
     model: string;
@@ -58,6 +64,14 @@ export function StockDashboard({
     }
     return variants.find((v) => v.id === pendingAdjust.variant.id) ?? null;
   }, [pendingAdjust, variants]);
+
+  useEffect(() => {
+    if (pendingAdjust) {
+      setDeductType('sale');
+      setTransferQty(1);
+      setTransferNote('');
+    }
+  }, [pendingAdjust]);
 
   useEffect(() => {
     if (pendingAdjust && !variants.some((v) => v.id === pendingAdjust.variant.id)) {
@@ -95,6 +109,10 @@ export function StockDashboard({
     }
   };
 
+  const safeTransferQty = livePendingVariant
+    ? Math.max(1, Math.min(livePendingVariant.quantity, transferQty || 1))
+    : 1;
+
   const handleConfirmAdjust = async () => {
     if (!pendingAdjust || !livePendingVariant || isConfirmingAdjust) {
       return;
@@ -110,11 +128,17 @@ export function StockDashboard({
         playScanBeep('success');
       }
       vibrateFeedback('short');
-      await adjustStock(
-        livePendingVariant.id,
-        pendingAdjust.delta,
-        pendingAdjust.delta < 0 ? 'sale' : 'restock'
-      );
+      if (pendingAdjust.delta < 0) {
+        const cleanNote = transferNote.trim();
+        await adjustStock(
+          livePendingVariant.id,
+          deductType === 'sale' ? -1 : -safeTransferQty,
+          deductType,
+          deductType === 'transfer' && cleanNote ? { note: cleanNote } : undefined
+        );
+      } else {
+        await adjustStock(livePendingVariant.id, pendingAdjust.delta, 'restock');
+      }
       setPendingAdjust(null);
     } finally {
       setIsConfirmingAdjust(false);
@@ -270,6 +294,16 @@ export function StockDashboard({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenPriceTracker}
+          aria-label="Teknosa fiyatlarını güncelle"
+          className="min-h-[44px] px-3 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform"
+        >
+          <Tag className="w-4 h-4" />
+          <span>Fiyat</span>
+        </button>
 
         <button
           type="button"
@@ -434,17 +468,27 @@ export function StockDashboard({
               <span
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${
                   pendingAdjust.delta < 0
-                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                    ? deductType === 'transfer'
+                      ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
+                      : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                     : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                 }`}
               >
                 {pendingAdjust.delta < 0 ? (
-                  <Minus className="w-3.5 h-3.5" />
+                  deductType === 'transfer' ? (
+                    <Truck className="w-3.5 h-3.5" />
+                  ) : (
+                    <Minus className="w-3.5 h-3.5" />
+                  )
                 ) : (
                   <Plus className="w-3.5 h-3.5" />
                 )}
                 <span>
-                  {pendingAdjust.delta < 0 ? 'Stok azaltılacaktır' : 'Stok arttırılacaktır'}
+                  {pendingAdjust.delta < 0
+                    ? deductType === 'transfer'
+                      ? 'Mağaza sevki yapılacaktır'
+                      : 'Stok azaltılacaktır'
+                    : 'Stok arttırılacaktır'}
                 </span>
               </span>
 
@@ -459,8 +503,51 @@ export function StockDashboard({
               </button>
             </div>
 
+            {/* Satış / Sevk Seçici (Yalnızca Stok Düşüşünde) */}
+            {pendingAdjust.delta < 0 && (
+              <div className="mt-3 space-y-2">
+                <div
+                  role="group"
+                  aria-label="Stok düşüş türü"
+                  className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 dark:bg-[#1B2438] p-1"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={deductType === 'sale'}
+                    onClick={() => setDeductType('sale')}
+                    className={`min-h-[38px] rounded-xl text-xs font-extrabold transition-colors ${
+                      deductType === 'sale'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Satış
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={deductType === 'transfer'}
+                    onClick={() => setDeductType('transfer')}
+                    className={`min-h-[38px] rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                      deductType === 'transfer'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    <span>Sevk</span>
+                  </button>
+                </div>
+
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
+                  {deductType === 'sale'
+                    ? 'Müşteri satışı — günlük satış ve danışman performansına işlenir.'
+                    : 'Şube/depo transferi — satış sayısına ve prim hesabına dahil edilmez.'}
+                </p>
+              </div>
+            )}
+
             {/* Model + Renk Kartı (Karıştırmayı Önlemek İçin Belirgin) */}
-            <div className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200/80 dark:border-slate-700/80 p-4">
+            <div className="mt-3 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200/80 dark:border-slate-700/80 p-4">
               <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {livePendingVariant.series}
               </p>
@@ -489,15 +576,90 @@ export function StockDashboard({
                   <span
                     className={`px-2.5 py-1 rounded-lg font-extrabold ${
                       pendingAdjust.delta < 0
-                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        ? deductType === 'transfer'
+                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
+                          : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                         : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                     }`}
                   >
-                    {Math.max(0, livePendingVariant.quantity + pendingAdjust.delta)} adet
+                    {Math.max(
+                      0,
+                      livePendingVariant.quantity +
+                        (pendingAdjust.delta < 0
+                          ? deductType === 'transfer'
+                            ? -safeTransferQty
+                            : -1
+                          : pendingAdjust.delta)
+                    )}{' '}
+                    adet
                   </span>
                 </span>
               </div>
             </div>
+
+            {/* Sevk Adet ve Hedef Mağaza Notu */}
+            {pendingAdjust.delta < 0 && deductType === 'transfer' && (
+              <div className="mt-3 space-y-2.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                    Sevk Adedi
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setTransferQty((q) => Math.max(1, q - 1))}
+                      aria-label="Sevk adedini azalt"
+                      className="w-9 h-9 rounded-xl bg-white dark:bg-[#131A2A] border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, livePendingVariant.quantity)}
+                      inputMode="numeric"
+                      aria-label="Sevk adedi"
+                      value={safeTransferQty}
+                      onChange={(e) => {
+                        const val = sanitizeNonNegativeInt(e.target.value, 1);
+                        setTransferQty(
+                          Math.max(1, Math.min(livePendingVariant.quantity, val || 1))
+                        );
+                      }}
+                      className="w-14 h-9 rounded-xl bg-white dark:bg-[#131A2A] border border-indigo-200 dark:border-indigo-500/30 text-center text-sm font-extrabold tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTransferQty((q) => Math.min(livePendingVariant.quantity, q + 1))
+                      }
+                      aria-label="Sevk adedini artır"
+                      className="w-9 h-9 rounded-xl bg-white dark:bg-[#131A2A] border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="dashboard-transfer-note"
+                    className="block text-[11px] font-bold text-indigo-900 dark:text-indigo-200 mb-1"
+                  >
+                    Hedef Mağaza / Sevk Notu (İsteğe Bağlı)
+                  </label>
+                  <input
+                    id="dashboard-transfer-note"
+                    type="text"
+                    aria-label="Sevk notu"
+                    value={transferNote}
+                    onChange={(e) => setTransferNote(e.target.value)}
+                    placeholder="Örn: İstinyePark şube"
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-indigo-200 dark:border-indigo-500/30 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Onay / Vazgeç Butonları */}
             <div className="mt-4 grid grid-cols-2 gap-2.5">
@@ -516,11 +678,17 @@ export function StockDashboard({
                 onClick={() => void handleConfirmAdjust()}
                 className={`min-h-[46px] px-4 rounded-2xl text-white text-sm font-extrabold shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50 ${
                   pendingAdjust.delta < 0
-                    ? 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600'
+                    ? deductType === 'transfer'
+                      ? 'bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600'
+                      : 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600'
                     : 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600'
                 }`}
               >
-                {pendingAdjust.delta < 0 ? 'Stok Düş (-1)' : 'Stok Arttır (+1)'}
+                {pendingAdjust.delta < 0
+                  ? deductType === 'transfer'
+                    ? `Sevk · Stok Düş (-${safeTransferQty})`
+                    : 'Satış · Stok Düş (-1)'
+                  : 'Stok Arttır (+1)'}
               </button>
             </div>
           </div>

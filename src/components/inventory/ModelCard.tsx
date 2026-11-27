@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Barcode, ChevronDown, Minus, Plus, Trash2 } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
+import { formatTryPrice } from '../../utils/priceUtils';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 export interface ModelCardProps {
@@ -126,6 +127,21 @@ export function ModelCard({
   const hasOutOfStock = variants.some((v) => v.quantity === 0);
   const hasLowStock = variants.some((v) => v.quantity > 0 && v.quantity <= v.minStock);
 
+  const priceSummaryLabel = useMemo(() => {
+    const prices = variants
+      .map((v) => v.teknosaPrice)
+      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0);
+    if (prices.length === 0) {
+      return '';
+    }
+    const minPrice = Math.min(...prices);
+    const maxPrice = Math.max(...prices);
+    if (minPrice === maxPrice) {
+      return ` • ${formatTryPrice(minPrice)}`;
+    }
+    return ` • ${formatTryPrice(minPrice)}'dan`;
+  }, [variants]);
+
   const handleAdjustClick = (variant: StockVariant, delta: -1 | 1) => {
     if (delta < 0 && variant.quantity === 0) {
       return;
@@ -162,7 +178,7 @@ export function ModelCard({
             {model}
           </h2>
           <p className="mt-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-            {distinctColorsCount} renk • {variants.length} seçenek
+            {distinctColorsCount} renk • {variants.length} seçenek{priceSummaryLabel}
           </p>
         </div>
 
@@ -257,6 +273,12 @@ export function ModelCard({
                             <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#131A2A] text-slate-800 dark:text-slate-100 text-xs font-extrabold border border-slate-200/80 dark:border-slate-700 shrink-0 tabular-nums">
                               {variant.storage}
                             </span>
+
+                            {variant.teknosaPrice !== undefined && variant.teknosaPrice > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold border border-emerald-200/70 dark:border-emerald-500/30 shrink-0 tabular-nums">
+                                {formatTryPrice(variant.teknosaPrice)}
+                              </span>
+                            )}
 
                             {variant.barcodes.length > 0 && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-white/80 dark:bg-[#131A2A] text-slate-500 dark:text-slate-400 text-[10px] font-semibold border border-slate-200/60 dark:border-slate-700/60 shrink-0">

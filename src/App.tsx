@@ -9,6 +9,7 @@ import { UndoToast } from './components/layout/UndoToast';
 import { StockDashboard } from './components/inventory/StockDashboard';
 import { VariantDetailSheet } from './components/inventory/VariantDetailSheet';
 import { AddVariantSheet } from './components/inventory/AddVariantSheet';
+import { PriceUpdateSheet } from './components/inventory/PriceUpdateSheet';
 import { MovementsView } from './components/history/MovementsView';
 import { ReportsView } from './components/reports/ReportsView';
 import { SettingsView } from './components/settings/SettingsView';
@@ -21,6 +22,7 @@ function AppShell() {
   const [bindTargetVariant, setBindTargetVariant] = useState<StockVariant | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<StockVariant | null>(null);
   const [addVariantOpen, setAddVariantOpen] = useState(false);
+  const [priceSheetOpen, setPriceSheetOpen] = useState(false);
 
   if (cloudConfig.enabled && authLoading) {
     return (
@@ -71,11 +73,14 @@ function AppShell() {
             <StockDashboard
               onSelectVariant={(variant) => setSelectedVariant(variant)}
               onOpenAddVariant={() => setAddVariantOpen(true)}
+              onOpenPriceTracker={() => setPriceSheetOpen(true)}
               onOpenBindScanner={handleOpenBindScanner}
             />
           )}
           {activeTab === 'movements' && <MovementsView />}
-          {activeTab === 'reports' && <ReportsView />}
+          {activeTab === 'reports' && (
+            <ReportsView onOpenPriceTracker={() => setPriceSheetOpen(true)} />
+          )}
           {activeTab === 'settings' && <SettingsView />}
         </main>
 
@@ -103,6 +108,11 @@ function AppShell() {
       <AddVariantSheet
         isOpen={addVariantOpen}
         onClose={() => setAddVariantOpen(false)}
+      />
+
+      <PriceUpdateSheet
+        isOpen={priceSheetOpen}
+        onClose={() => setPriceSheetOpen(false)}
       />
     </div>
   );

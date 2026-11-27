@@ -504,4 +504,100 @@ describe('Inventory & Barcode Scanner integration flows', () => {
       expect(onSignIn).toHaveBeenNthCalledWith(2, 'sefa@teknosa.app', 'dogru-anahtar');
     });
   });
+
+  it('separates store transfer ("Sevk") from customer sales in Stock KPI, Movements, and reversal', async () => {
+    render(<App />);
+
+    const salesTile = screen.getByText('Bugün Satış').parentElement!;
+    const initialSales = Number(salesTile.querySelectorAll('p')[1]?.textContent ?? '0');
+
+    // S26 Ultra 512 GB Siyah stoğundan 2 adet Sevk yap
+    const ultraHeader = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
+    fireEvent.click(ultraHeader);
+    fireEvent.click(screen.getByRole('button', { name: /^512 GB \(/i }));
+
+    const minusBtn = screen.getByRole('button', {
+      name: /Galaxy S26 Ultra 512 GB Siyah satış/i,
+    });
+    const rowActions = minusBtn.parentElement!;
+    expect(within(rowActions).getByText('12')).toBeInTheDocument();
+
+    fireEvent.click(minusBtn);
+    const dialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sevk' }));
+    expect(within(dialog).getByText('Mağaza sevki yapılacaktır')).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText('Sevk adedi'), { target: { value: '2' } });
+    fireEvent.change(within(dialog).getByLabelText('Sevk notu'), {
+      target: { value: 'İstinyePark şube' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Sevk · Stok Düş \(-2\)/i }));
+
+    await waitFor(() => {
+      expect(within(rowActions).getByText('10')).toBeInTheDocument();
+    });
+
+    // Bugün Satış KPI kesinlikle artmamalı
+    expect(
+      Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(initialSales);
+
+    // Hareketler sekmesinde Sevk -2 rozeti ve Bugün Sevk özeti görünmeli; Sevki Geri Al çalışmalı
+    fireEvent.click(screen.getByRole('button', { name: 'Hareketler' }));
+    expect(screen.getByText('Bugün Sevk')).toBeInTheDocument();
+    expect(screen.getByText('Sevk -2')).toBeInTheDocument();
+    expect(screen.getByText('İstinyePark şube')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sevki Geri Al' }));
+    expect(await screen.findByText('Sevk Geri Alındı')).toBeInTheDocument();
+
+    // Satış sayısı hala değişmemiş olmalı
+    fireEvent.click(screen.getByRole('button', { name: 'Stok' }));
+    expect(
+      Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(initialSales);
+  });
+
+  it('supports Teknosa price tracking via Hızlı Liste and Toplu Yapıştır and displays ₺ prices on ModelCard', async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Teknosa fiyatlarını güncelle' }));
+    const priceDialog = await screen.findByRole('dialog', { name: 'Teknosa fiyat takibi' });
+
+    // 1. Hızlı Liste üzerinden fiyat gir ve kaydet
+    const s26UltraPriceInput = within(priceDialog).getByLabelText(
+      'Galaxy S26 Ultra 512 GB Teknosa fiyatı'
+    );
+    fireEvent.change(s26UltraPriceInput, { target: { value: '99999' } });
+    fireEvent.click(within(priceDialog).getByRole('button', { name: /Değişiklikleri Kaydet \(1\)/i }));
+
+    expect(
+      await within(priceDialog).findByText(/Teknosa fiyatı güncellendi\./i)
+    ).toBeInTheDocument();
+
+    // 2. Toplu Yapıştır sekmesiyle başka bir modelin fiyatını güncelle
+    fireEvent.click(within(priceDialog).getByRole('button', { name: 'Toplu Yapıştır' }));
+    fireEvent.change(within(priceDialog).getByLabelText('Toplu fiyat metni'), {
+      target: { value: 'Z Fold7 256 GB: 109.999 TL' },
+    });
+    expect(within(priceDialog).getByText('₺109.999')).toBeInTheDocument();
+    fireEvent.click(
+      within(priceDialog).getByRole('button', { name: /Eşleşen Fiyatları Uygula \(1\)/i })
+    );
+
+    expect(
+      await within(priceDialog).findByText(/Teknosa fiyatı toplu güncellendi\./i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(priceDialog).getByRole('button', { name: 'Kapat' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Teknosa fiyat takibi' })).not.toBeInTheDocument();
+    });
+
+    // Model kartında fiyat görünür olmalı
+    const ultraHeader = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
+    expect(ultraHeader.textContent).toContain('₺99.999');
+    fireEvent.click(ultraHeader);
+    expect(screen.getAllByText('₺99.999').length).toBeGreaterThanOrEqual(1);
+  });
 });

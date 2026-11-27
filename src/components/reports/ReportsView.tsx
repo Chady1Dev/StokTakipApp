@@ -6,6 +6,7 @@ import {
   FileText,
   MessageCircle,
   Send,
+  Tag,
 } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
 import {
@@ -13,6 +14,10 @@ import {
   formatWhatsAppStockReport,
 } from '../../utils/reportFormatter';
 import { NoteImportSheet } from './NoteImportSheet';
+
+export interface ReportsViewProps {
+  onOpenPriceTracker?: () => void;
+}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -41,12 +46,16 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function ReportsView() {
+export function ReportsView({ onOpenPriceTracker }: ReportsViewProps) {
   const { variants, movements } = useInventory();
   const [copiedTarget, setCopiedTarget] = useState<'stock' | 'sales' | null>(null);
   const [isNoteImportOpen, setIsNoteImportOpen] = useState(false);
+  const [includePricesInReport, setIncludePricesInReport] = useState(false);
 
-  const stockReport = useMemo(() => formatWhatsAppStockReport(variants), [variants]);
+  const stockReport = useMemo(
+    () => formatWhatsAppStockReport(variants, undefined, { includePrices: includePricesInReport }),
+    [variants, includePricesInReport]
+  );
   const salesReport = useMemo(() => formatDailySalesReport(movements), [movements]);
 
   const handleCopy = async (target: 'stock' | 'sales', text: string) => {
@@ -80,14 +89,27 @@ export function ReportsView() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsNoteImportOpen(true)}
-          className="mt-3.5 w-full min-h-[44px] rounded-2xl bg-white text-[#1428A0] text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-transform"
-        >
-          <ClipboardPaste className="w-4 h-4" />
-          <span>Google Keep / Not Yapıştır</span>
-        </button>
+        <div className="mt-3.5 grid grid-cols-1 gap-2">
+          <button
+            type="button"
+            onClick={() => setIsNoteImportOpen(true)}
+            className="w-full min-h-[44px] rounded-2xl bg-white text-[#1428A0] text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-transform"
+          >
+            <ClipboardPaste className="w-4 h-4" />
+            <span>Google Keep / Not Yapıştır</span>
+          </button>
+
+          {onOpenPriceTracker && (
+            <button
+              type="button"
+              onClick={onOpenPriceTracker}
+              className="w-full min-h-[42px] rounded-2xl bg-white/15 hover:bg-white/20 text-white text-xs font-extrabold flex items-center justify-center gap-2 border border-white/25 active:scale-[0.99] transition-transform"
+            >
+              <Tag className="w-4 h-4" />
+              <span>Teknosa Fiyat Listesi Güncelle</span>
+            </button>
+          )}
+        </div>
       </section>
 
       {/* WhatsApp Güncel Stok Listesi */}
@@ -106,6 +128,19 @@ export function ReportsView() {
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            aria-pressed={includePricesInReport}
+            onClick={() => setIncludePricesInReport((prev) => !prev)}
+            className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-extrabold shrink-0 border transition-colors ${
+              includePricesInReport
+                ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40'
+                : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#1B2438] dark:text-slate-300 dark:border-slate-700'
+            }`}
+          >
+            {includePricesInReport ? 'Fiyatlar Dahil' : 'Fiyat Ekle'}
+          </button>
         </div>
 
         <pre className="max-h-56 overflow-y-auto rounded-2xl bg-slate-50 dark:bg-[#0B0F1A] border border-slate-200/80 dark:border-slate-800 p-3 font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words">

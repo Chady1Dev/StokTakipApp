@@ -38,7 +38,7 @@ function normalizeStorage(raw: string): string {
   return `${value} GB`;
 }
 
-function normalizeModelName(rawModel: string): string {
+export function normalizeModelName(rawModel: string): string {
   let text = rawModel
     .replace(/^(?:samsung\s+)?(?:galaxy\s+)?/i, '')
     .replace(/\s+/g, ' ')

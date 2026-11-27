@@ -26,6 +26,7 @@ import {
   canonicalizeStorage,
 } from '../data/samsungCatalog';
 import { canonicalizeColorName, normalizeTurkish } from '../utils/colors';
+import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 import {
   sanitizeNonNegativeInt,
   sanitizeStoredMovements,
@@ -103,6 +104,14 @@ export type AddVariantResult =
 
 export type UpdateVariantResult = { ok: true } | { ok: false; error: string };
 
+export interface PriceBatchUpdateInput {
+  variantId?: string;
+  model?: string;
+  storage?: string;
+  teknosaPrice: number | null;
+  teknosaUrl?: string | null;
+}
+
 export interface InventoryContextValue {
   variants: StockVariant[];
   movements: StockMovement[];
@@ -143,6 +152,9 @@ export interface InventoryContextValue {
     parsedItems: ParsedNoteItem[],
     mode: 'merge' | 'replace'
   ) => Promise<{ added: number; updated: number }>;
+  batchUpdatePrices: (
+    updates: PriceBatchUpdateInput[]
+  ) => Promise<{ updatedCount: number; cloudError?: string }>;
   setStaffName: (name: string) => void;
   addStaffMember: (name: string) => void;
   toggleTheme: () => void;
@@ -1051,12 +1063,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       if (!meta?.skipUndo && actualDelta !== 0) {
         const sign = actualDelta > 0 ? `+${actualDelta}` : `${actualDelta}`;
+        const labelPrefix = type === 'transfer' ? 'Sevk: ' : '';
         setUndoEntry({
           id: generateUuid(),
           variantId: target.id,
           delta: actualDelta,
-          label: `${target.model} ${target.storage} ${target.colorName} (${sign})`,
+          label: `${labelPrefix}${target.model} ${target.storage} ${target.colorName} (${sign})`,
           originalMovementId: optimisticMovement.id,
+          originalMovementType: type,
           createdAt: Date.now(),
         });
       }
@@ -1065,7 +1079,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
-        const rpcDelta = type === 'sale' ? actualDelta : requestedDelta;
+        const rpcDelta = type === 'sale' || type === 'transfer' ? actualDelta : requestedDelta;
         try {
           const res = await rpcAdjustStock(cfg, {
             variantId,
@@ -1169,9 +1183,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     const originalMovement = currentUndo.originalMovementId
       ? movementsRef.current.find((m) => m.id === currentUndo.originalMovementId)
       : undefined;
+    const origType = currentUndo.originalMovementType ?? originalMovement?.type;
     const reverseDelta = -currentUndo.delta;
     const undoType: MovementType =
-      originalMovement?.type === 'sale' && reverseDelta > 0 ? 'return' : 'adjust';
+      origType === 'sale' && reverseDelta > 0 ? 'return' : 'adjust';
     await adjustStock(currentUndo.variantId, reverseDelta, undoType, {
       note: `Geri alındı: ${currentUndo.label}`,
       skipUndo: true,
@@ -1355,6 +1370,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         )
       );
 
+      const cleanPrice =
+        typeof input.teknosaPrice === 'number' &&
+        Number.isFinite(input.teknosaPrice) &&
+        input.teknosaPrice >= 0
+          ? Math.round(input.teknosaPrice)
+          : undefined;
+      const cleanTeknosaUrl = sanitizeTeknosaUrl(input.teknosaUrl);
+
       const created: StockVariant = {
         id: generateUuid(),
         storeCode,
@@ -1367,6 +1390,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         quantity: sanitizeNonNegativeInt(input.quantity, 0),
         minStock: sanitizeNonNegativeInt(input.minStock, 2),
         barcodes: uniqueCleanBarcodes,
+        ...(cleanPrice !== undefined ? { teknosaPrice: cleanPrice, priceUpdatedAt: nowIso } : {}),
+        ...(cleanTeknosaUrl ? { teknosaUrl: cleanTeknosaUrl } : {}),
         updatedAt: nowIso,
         updatedBy: actor,
       };
@@ -1502,6 +1527,24 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           ? sanitizeNonNegativeInt(patch.minStock, existing.minStock)
           : existing.minStock;
 
+      const hasPricePatch = 'teknosaPrice' in patch;
+      const hasUrlPatch = 'teknosaUrl' in patch;
+      const nextTeknosaPrice = hasPricePatch
+        ? typeof patch.teknosaPrice === 'number' &&
+          Number.isFinite(patch.teknosaPrice) &&
+          patch.teknosaPrice >= 0
+          ? Math.round(patch.teknosaPrice)
+          : undefined
+        : existing.teknosaPrice;
+      const nextTeknosaUrl = hasUrlPatch
+        ? sanitizeTeknosaUrl(patch.teknosaUrl)
+        : existing.teknosaUrl;
+      const nextPriceUpdatedAt = hasPricePatch
+        ? nextTeknosaPrice !== undefined
+          ? patch.priceUpdatedAt ?? nowIso
+          : undefined
+        : existing.priceUpdatedAt;
+
       const updated: StockVariant = {
         ...existing,
         ...patch,
@@ -1510,6 +1553,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         colorName: nextColorName,
         quantity: nextQty,
         minStock: nextMinStock,
+        teknosaPrice: nextTeknosaPrice,
+        teknosaUrl: nextTeknosaUrl,
+        priceUpdatedAt: nextPriceUpdatedAt,
         updatedAt: nowIso,
         updatedBy: actor,
       };
@@ -1555,6 +1601,13 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             skuCode: updated.skuCode,
             minStock: updated.minStock,
             barcodes: updated.barcodes,
+            ...(hasPricePatch
+              ? {
+                  teknosaPrice: updated.teknosaPrice ?? undefined,
+                  priceUpdatedAt: updated.priceUpdatedAt ?? undefined,
+                }
+              : {}),
+            ...(hasUrlPatch ? { teknosaUrl: updated.teknosaUrl ?? undefined } : {}),
             updatedAt: updated.updatedAt,
             updatedBy: updated.updatedBy,
           });
@@ -1912,6 +1965,113 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     [enqueueOp, notifyLocalTabs]
   );
 
+  const batchUpdatePrices = useCallback(
+    async (
+      updates: PriceBatchUpdateInput[]
+    ): Promise<{ updatedCount: number; cloudError?: string }> => {
+      if (updates.length === 0) {
+        return { updatedCount: 0 };
+      }
+
+      const nowIso = new Date().toISOString();
+      const actor = staffRef.current || 'Sistem';
+      const touchedMap = new Map<string, StockVariant>();
+      const working = variantsRef.current.map((v) => ({ ...v }));
+
+      for (const entry of updates) {
+        const cleanPrice =
+          entry.teknosaPrice === null
+            ? undefined
+            : typeof entry.teknosaPrice === 'number' &&
+                Number.isFinite(entry.teknosaPrice) &&
+                entry.teknosaPrice >= 0
+              ? Math.round(entry.teknosaPrice)
+              : undefined;
+        const hasUrl = entry.teknosaUrl !== undefined;
+        const cleanUrl = hasUrl ? sanitizeTeknosaUrl(entry.teknosaUrl) : undefined;
+
+        const targetNormModel = entry.model
+          ? normalizeTurkish(canonicalizeModelName(entry.model) || entry.model)
+          : null;
+        const targetNormStorage = entry.storage
+          ? normalizeTurkish(canonicalizeStorage(entry.storage) || entry.storage)
+          : null;
+
+        for (let i = 0; i < working.length; i += 1) {
+          const candidate = working[i];
+          const matchesId = entry.variantId ? candidate.id === entry.variantId : false;
+          const matchesGroup =
+            !entry.variantId &&
+            targetNormModel !== null &&
+            normalizeTurkish(canonicalizeModelName(candidate.model) || candidate.model) ===
+              targetNormModel &&
+            (targetNormStorage === null ||
+              normalizeTurkish(canonicalizeStorage(candidate.storage) || candidate.storage) ===
+                targetNormStorage);
+
+          if (!matchesId && !matchesGroup) {
+            continue;
+          }
+
+          const nextVariant: StockVariant = {
+            ...candidate,
+            teknosaPrice: cleanPrice,
+            priceUpdatedAt: cleanPrice !== undefined ? nowIso : undefined,
+            ...(hasUrl ? { teknosaUrl: cleanUrl } : {}),
+            updatedAt: nowIso,
+            updatedBy: actor,
+          };
+          working[i] = nextVariant;
+          touchedMap.set(nextVariant.id, nextVariant);
+        }
+      }
+
+      const touchedList = Array.from(touchedMap.values());
+      if (touchedList.length === 0) {
+        return { updatedCount: 0 };
+      }
+
+      writeStorageJson(STORAGE_KEYS.variants, working);
+      setVariants(working);
+      notifyLocalTabs();
+
+      let cloudError: string | undefined;
+      const cfg = cloudConfigRef.current;
+      if (cfg.enabled) {
+        for (const variant of touchedList) {
+          try {
+            const saved = await updateVariantFieldsCloud(cfg, variant.id, {
+              teknosaPrice: variant.teknosaPrice,
+              teknosaUrl: variant.teknosaUrl,
+              priceUpdatedAt: variant.priceUpdatedAt,
+              updatedAt: variant.updatedAt,
+              updatedBy: variant.updatedBy,
+            });
+            setVariants((prev) => {
+              const next = prev.map((v) => (v.id === saved.id ? saved : v));
+              writeStorageJson(STORAGE_KEYS.variants, next);
+              return next;
+            });
+          } catch (err) {
+            if (isRetryableSyncError(err)) {
+              enqueueOp({
+                id: generateUuid(),
+                kind: 'upsert',
+                createdAt: nowIso,
+                payload: { variant },
+              });
+            } else {
+              cloudError = formatSupabaseError(err, 'Fiyatlar buluta kaydedilemedi.');
+            }
+          }
+        }
+      }
+
+      return { updatedCount: touchedList.length, cloudError };
+    },
+    [enqueueOp, notifyLocalTabs]
+  );
+
   const setStaffName = useCallback((name: string) => {
     const trimmed = name.trim() || 'Sefa';
     const key = trimmed.toLocaleLowerCase('tr-TR');
@@ -2250,6 +2410,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     deleteVariant,
     deleteModel,
     bulkImportVariants,
+    batchUpdatePrices,
     setStaffName,
     addStaffMember,
     toggleTheme,

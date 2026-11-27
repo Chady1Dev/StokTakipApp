@@ -24,6 +24,9 @@ create table if not exists public.stock_variants (
   quantity integer not null default 0 check (quantity >= 0),
   min_stock integer not null default 2 check (min_stock >= 0),
   barcodes text[] not null default '{}',
+  teknosa_price integer check (teknosa_price is null or teknosa_price >= 0),
+  teknosa_url text,
+  price_updated_at timestamptz,
   updated_at timestamptz not null default now(),
   updated_by text not null default 'Sistem',
   constraint stock_variants_store_model_storage_color_key
@@ -44,7 +47,7 @@ create table if not exists public.stock_movements (
   model_snapshot text not null,
   storage_snapshot text not null,
   color_snapshot text not null,
-  type text not null check (type in ('sale', 'restock', 'adjust', 'return', 'init')),
+  type text not null check (type in ('sale', 'transfer', 'restock', 'adjust', 'return', 'init')),
   delta integer not null,
   prev_qty integer not null check (prev_qty >= 0),
   new_qty integer not null check (new_qty >= 0),
@@ -101,12 +104,12 @@ begin
     raise exception 'Geçersiz stok değişim miktarı: % (-500 ile 500 arasında sıfır olmayan tam sayı olmalıdır)', p_delta;
   end if;
 
-  if p_type not in ('sale', 'restock', 'adjust', 'return') then
+  if p_type not in ('sale', 'transfer', 'restock', 'adjust', 'return') then
     raise exception 'Geçersiz hareket tipi: %', p_type;
   end if;
 
-  if p_type = 'sale' and p_delta >= 0 then
-    raise exception 'Satış işlemi için değişim miktarı negatif olmalıdır';
+  if p_type in ('sale', 'transfer') and p_delta >= 0 then
+    raise exception 'Satış veya sevk işlemi için değişim miktarı negatif olmalıdır';
   end if;
 
   if p_type in ('restock', 'return') and p_delta <= 0 then
@@ -126,8 +129,8 @@ begin
 
   v_prev_qty := v_variant.quantity;
 
-  if p_type = 'sale' and (v_prev_qty + p_delta) < 0 then
-    raise exception 'Yetersiz stok: mevcut %, istenen satış %', v_prev_qty, abs(p_delta);
+  if p_type in ('sale', 'transfer') and (v_prev_qty + p_delta) < 0 then
+    raise exception 'Yetersiz stok: mevcut %, istenen çıkış %', v_prev_qty, abs(p_delta);
   end if;
 
   v_new_qty := greatest(0, v_prev_qty + p_delta);
