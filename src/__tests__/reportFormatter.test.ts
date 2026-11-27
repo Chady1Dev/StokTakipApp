@@ -195,4 +195,75 @@ describe('reportFormatter', () => {
     expect(emptyReport).toContain('Bugün henüz satış kaydı bulunmuyor.');
     expect(formatDailySalesReport([], targetDay)).toContain('Bugün henüz satış kaydı bulunmuyor.');
   });
+
+  it('excludes store transfers from net sales & staff counts and lists them under Mağaza Sevkleri', () => {
+    const targetDay = new Date(2026, 4, 15, 17, 0, 0, 0);
+    const movements: StockMovement[] = [
+      {
+        id: 'm-sale',
+        storeCode: 'TEKNOSA-SAMSUNG-01',
+        variantId: 'v-1',
+        modelSnapshot: 'Galaxy S26 Ultra',
+        storageSnapshot: '512 GB',
+        colorSnapshot: 'Siyah',
+        type: 'sale',
+        delta: -1,
+        prevQty: 10,
+        newQty: 9,
+        staffName: 'Sefa',
+        createdAt: new Date(2026, 4, 15, 11, 0, 0, 0).toISOString(),
+      },
+      {
+        id: 'm-transfer',
+        storeCode: 'TEKNOSA-SAMSUNG-01',
+        variantId: 'v-2',
+        modelSnapshot: 'Galaxy A56 5G',
+        storageSnapshot: '256 GB',
+        colorSnapshot: 'Grafit',
+        type: 'transfer',
+        delta: -2,
+        prevQty: 6,
+        newQty: 4,
+        staffName: 'Gül',
+        note: 'İstinyePark şube sevki',
+        createdAt: new Date(2026, 4, 15, 14, 0, 0, 0).toISOString(),
+      },
+    ];
+
+    const summary = formatDailySalesReport(movements, targetDay);
+    expect(summary).toContain('Toplam Satılan: *1 adet*');
+    expect(summary).toContain('• Sefa: *1 adet*');
+    expect(summary).not.toContain('• Gül: *2 adet*');
+    expect(summary).toContain('Mağaza Sevkleri (2 adet — satışa dahil değildir)');
+    expect(summary).toContain('İstinyePark şube sevki');
+
+    const transferOnlySummary = formatDailySalesReport([movements[1]], targetDay);
+    expect(transferOnlySummary).toContain('Toplam Satılan: *0 adet*');
+    expect(transferOnlySummary).toContain('Mağaza Sevkleri (2 adet — satışa dahil değildir)');
+  });
+
+  it('includes formatted Teknosa prices in WhatsApp stock report only when includePrices is enabled', () => {
+    const variants: StockVariant[] = [
+      {
+        id: 'v-p1',
+        storeCode: 'TEKNOSA-SAMSUNG-01',
+        series: 'S Serisi',
+        model: 'Galaxy S26 Ultra',
+        storage: '512 GB',
+        colorName: 'Siyah',
+        colorHex: '#1F2937',
+        quantity: 4,
+        minStock: 2,
+        barcodes: [],
+        teknosaPrice: 99999,
+        updatedAt: '2026-05-15T10:00:00.000Z',
+        updatedBy: 'Sefa',
+      },
+    ];
+
+    expect(formatWhatsAppStockReport(variants)).not.toContain('₺99.999');
+    expect(formatWhatsAppStockReport(variants, undefined, { includePrices: true })).toContain(
+      '₺99.999'
+    );
+  });
 });

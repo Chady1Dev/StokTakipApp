@@ -46,7 +46,7 @@ export interface ScannerModalProps {
 
 interface FloatingStatusBanner {
   id: number;
-  tone: 'sale' | 'restock' | 'success' | 'error' | 'info';
+  tone: 'sale' | 'transfer' | 'restock' | 'success' | 'error' | 'info';
   title: string;
   detail: string;
 }
@@ -464,6 +464,33 @@ export function ScannerModal({
     }
   };
 
+  const handleConfirmTransfer = async (qty: number, note?: string) => {
+    if (!liveActiveVariant || liveActiveVariant.quantity <= 0 || qty < 1 || isSubmitting) {
+      return;
+    }
+    const safeQty = Math.min(liveActiveVariant.quantity, Math.floor(qty));
+    setIsSubmitting(true);
+    try {
+      await adjustStock(liveActiveVariant.id, -safeQty, 'transfer', {
+        barcodeUsed: activeResult?.barcode,
+        note,
+      });
+      if (soundEnabled) {
+        playScanBeep('success');
+      }
+      vibrateFeedback('double');
+      const remaining = Math.max(0, liveActiveVariant.quantity - safeQty);
+      setActiveResult(null);
+      showFloatingBanner(
+        'transfer',
+        `${liveActiveVariant.model} ${liveActiveVariant.colorName}`,
+        `Sevk (-${safeQty}) kaydedildi • Kalan stok: ${remaining}`
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleConfirmRestock = async (qty: number, note?: string) => {
     if (!liveActiveVariant || qty < 1 || isSubmitting) {
       return;
@@ -841,9 +868,11 @@ export function ScannerModal({
                   ? 'border-rose-400/50 bg-rose-950/92 text-rose-100'
                   : statusBanner.tone === 'sale'
                     ? 'border-rose-400/40 bg-slate-900/92 text-white'
-                    : statusBanner.tone === 'restock' || statusBanner.tone === 'success'
-                      ? 'border-emerald-400/50 bg-emerald-950/92 text-emerald-50'
-                      : 'border-blue-400/50 bg-slate-900/92 text-blue-50'
+                    : statusBanner.tone === 'transfer'
+                      ? 'border-indigo-400/45 bg-indigo-950/92 text-indigo-50'
+                      : statusBanner.tone === 'restock' || statusBanner.tone === 'success'
+                        ? 'border-emerald-400/50 bg-emerald-950/92 text-emerald-50'
+                        : 'border-blue-400/50 bg-slate-900/92 text-blue-50'
               }`}
             >
               {statusBanner.tone === 'error' ? (
@@ -853,9 +882,11 @@ export function ScannerModal({
                   className={`h-5 w-5 shrink-0 ${
                     statusBanner.tone === 'sale'
                       ? 'text-rose-400'
-                      : statusBanner.tone === 'info'
-                        ? 'text-blue-400'
-                        : 'text-emerald-400'
+                      : statusBanner.tone === 'transfer'
+                        ? 'text-indigo-300'
+                        : statusBanner.tone === 'info'
+                          ? 'text-blue-400'
+                          : 'text-emerald-400'
                   }`}
                 />
               )}
@@ -956,6 +987,7 @@ export function ScannerModal({
           initialImeiNote={pendingImeiNote ?? undefined}
           isSubmitting={isSubmitting}
           onConfirmSale={(imei, note) => void handleConfirmSale(imei, note)}
+          onConfirmTransfer={(qty, note) => void handleConfirmTransfer(qty, note)}
           onConfirmRestock={(qty, note) => void handleConfirmRestock(qty, note)}
           onSwitchMode={setMode}
           onClose={() => setActiveResult(null)}

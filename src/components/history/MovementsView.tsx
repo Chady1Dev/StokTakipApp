@@ -6,6 +6,7 @@ import {
   History,
   RotateCcw,
   SlidersHorizontal,
+  Truck,
 } from 'lucide-react';
 import type { StockMovement } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
@@ -43,7 +44,7 @@ function saveReturnedIds(map: Record<string, boolean>): void {
 }
 
 type TimeFilter = 'today' | 'all';
-type TypeFilter = 'all' | 'sale' | 'restock' | 'return_adjust';
+type TypeFilter = 'all' | 'sale' | 'transfer' | 'restock' | 'return_adjust';
 
 function isSameCalendarDay(a: Date, b: Date): boolean {
   return (
@@ -64,6 +65,13 @@ function getMovementBadge(m: StockMovement): {
       label: `Satış -${abs}`,
       classes: 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300',
       Icon: ArrowUpRight,
+    };
+  }
+  if (m.type === 'transfer') {
+    return {
+      label: `Sevk -${abs}`,
+      classes: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300',
+      Icon: Truck,
     };
   }
   if (m.type === 'restock') {
@@ -109,6 +117,7 @@ export function MovementsView() {
     const now = new Date();
     let grossSoldToday = 0;
     let returnedToday = 0;
+    let transferredToday = 0;
     let restockedToday = 0;
     const byStaff = new Map<string, { displayName: string; count: number }>();
 
@@ -128,6 +137,8 @@ export function MovementsView() {
           displayName: curr?.displayName ?? rawStaff,
           count: (curr?.count ?? 0) + qty,
         });
+      } else if (m.type === 'transfer') {
+        transferredToday += Math.abs(m.delta);
       } else if (m.type === 'return') {
         const qty = Math.abs(m.delta);
         returnedToday += qty;
@@ -152,6 +163,7 @@ export function MovementsView() {
 
     return {
       soldToday,
+      transferredToday,
       restockedToday,
       staffBreakdown,
     };
@@ -190,6 +202,9 @@ export function MovementsView() {
         if (typeFilter === 'sale' && m.type !== 'sale') {
           return false;
         }
+        if (typeFilter === 'transfer' && m.type !== 'transfer') {
+          return false;
+        }
         if (typeFilter === 'restock' && m.type !== 'restock') {
           return false;
         }
@@ -212,7 +227,7 @@ export function MovementsView() {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [movements, timeFilter, typeFilter, staffFilter]);
 
-  const handleUndoSale = async (m: StockMovement) => {
+  const handleReverseMovement = async (m: StockMovement) => {
     if (!m.variantId || returnedIds[m.id] || returningIdsRef.current.has(m.id)) {
       return;
     }
@@ -223,9 +238,15 @@ export function MovementsView() {
       return next;
     });
     try {
-      await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
-        note: 'Müşteri iadesi / geri al',
-      });
+      if (m.type === 'transfer') {
+        await adjustStock(m.variantId, Math.abs(m.delta), 'adjust', {
+          note: 'Sevk geri alındı',
+        });
+      } else {
+        await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
+          note: 'Müşteri iadesi / geri al',
+        });
+      }
     } finally {
       returningIdsRef.current.delete(m.id);
     }
@@ -246,21 +267,30 @@ export function MovementsView() {
           </span>
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2.5">
-          <div className="rounded-2xl bg-rose-50/80 dark:bg-rose-500/10 border border-rose-200/60 dark:border-rose-500/20 px-3.5 py-2.5">
-            <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          <div className="rounded-2xl bg-rose-50/80 dark:bg-rose-500/10 border border-rose-200/60 dark:border-rose-500/20 px-3 py-2.5">
+            <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300 truncate">
               Bugün Satılan
             </p>
-            <p className="mt-0.5 text-2xl font-extrabold text-rose-700 dark:text-rose-200 tabular-nums">
+            <p className="mt-0.5 text-xl font-extrabold text-rose-700 dark:text-rose-200 tabular-nums">
               {todayStats.soldToday}
             </p>
           </div>
 
-          <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 px-3.5 py-2.5">
-            <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+          <div className="rounded-2xl bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-200/60 dark:border-indigo-500/20 px-3 py-2.5">
+            <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 truncate">
+              Bugün Sevk
+            </p>
+            <p className="mt-0.5 text-xl font-extrabold text-indigo-700 dark:text-indigo-200 tabular-nums">
+              {todayStats.transferredToday}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 px-3 py-2.5">
+            <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
               Gelen Sevkiyat
             </p>
-            <p className="mt-0.5 text-2xl font-extrabold text-emerald-700 dark:text-emerald-200 tabular-nums">
+            <p className="mt-0.5 text-xl font-extrabold text-emerald-700 dark:text-emerald-200 tabular-nums">
               {todayStats.restockedToday}
             </p>
           </div>
@@ -316,6 +346,7 @@ export function MovementsView() {
             [
               { id: 'all', label: 'Hepsi' },
               { id: 'sale', label: 'Satışlar' },
+              { id: 'transfer', label: 'Sevkler' },
               { id: 'restock', label: 'Girişler' },
               { id: 'return_adjust', label: 'İade/Düzeltme' },
             ] as const
@@ -372,8 +403,8 @@ export function MovementsView() {
                     minute: '2-digit',
                   });
 
-            const canReturnSale: boolean =
-              m.type === 'sale' &&
+            const canReverseMovement: boolean =
+              (m.type === 'sale' || m.type === 'transfer') &&
               Boolean(m.variantId) &&
               variantExistsSet.has(m.variantId as string);
             const isReturned = Boolean(returnedIds[m.id]);
@@ -428,12 +459,12 @@ export function MovementsView() {
                   </div>
                 )}
 
-                {canReturnSale && (
+                {canReverseMovement && (
                   <div className="pt-1 flex justify-end">
                     <button
                       type="button"
                       disabled={isReturned}
-                      onClick={() => void handleUndoSale(m)}
+                      onClick={() => void handleReverseMovement(m)}
                       className={`min-h-[42px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
                         isReturned
                           ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
@@ -443,12 +474,12 @@ export function MovementsView() {
                       {isReturned ? (
                         <>
                           <Check className="w-3.5 h-3.5" />
-                          <span>İade İşlendi</span>
+                          <span>{m.type === 'transfer' ? 'Sevk Geri Alındı' : 'İade İşlendi'}</span>
                         </>
                       ) : (
                         <>
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>İade / Geri Al</span>
+                          <span>{m.type === 'transfer' ? 'Sevki Geri Al' : 'İade / Geri Al'}</span>
                         </>
                       )}
                     </button>

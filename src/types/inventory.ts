@@ -6,7 +6,7 @@ export type SeriesName =
   | 'M Serisi'
   | 'Diğer';
 
-export type MovementType = 'sale' | 'restock' | 'adjust' | 'return' | 'init';
+export type MovementType = 'sale' | 'transfer' | 'restock' | 'adjust' | 'return' | 'init';
 
 export type ScanMode = 'sale' | 'restock' | 'lookup';
 
@@ -24,6 +24,9 @@ export interface StockVariant {
   quantity: number;
   minStock: number;
   barcodes: string[];
+  teknosaPrice?: number;
+  teknosaUrl?: string;
+  priceUpdatedAt?: string;
   updatedAt: string;
   updatedBy: string;
 }
@@ -82,6 +85,7 @@ export interface UndoEntry {
   delta: number;
   label: string;
   originalMovementId?: string;
+  originalMovementType?: MovementType;
   createdAt: number;
 }
 
@@ -105,4 +109,6 @@ export interface NewVariantInput {
   quantity: number;
   minStock?: number;
   barcodes?: string[];
+  teknosaPrice?: number;
+  teknosaUrl?: string;
 }

@@ -3,15 +3,23 @@ import {
   AlertTriangle,
   Barcode,
   Check,
+  ExternalLink,
   Minus,
   Plus,
   ScanBarcode,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import type { MovementType, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { classifyBarcode } from '../../utils/barcode';
+import {
+  buildTeknosaSearchUrl,
+  formatTryPrice,
+  parseTryPriceInput,
+  sanitizeTeknosaUrl,
+} from '../../utils/priceUtils';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
 
 export interface VariantDetailSheetProps {
@@ -22,6 +30,7 @@ export interface VariantDetailSheetProps {
 
 const MOVEMENT_LABEL: Record<MovementType, string> = {
   sale: 'Satış',
+  transfer: 'Sevk',
   restock: 'Giriş',
   adjust: 'Düzeltme',
   return: 'İade',
@@ -37,6 +46,7 @@ export function VariantDetailSheet({
     variants,
     movements,
     updateVariant,
+    batchUpdatePrices,
     deleteVariant,
     findVariantByBarcode,
     bindBarcodeToVariant,
@@ -52,6 +62,11 @@ export function VariantDetailSheet({
 
   const [qtyDraft, setQtyDraft] = useState<string>('0');
   const [minStockDraft, setMinStockDraft] = useState<string>('2');
+  const [priceDraft, setPriceDraft] = useState<string>('');
+  const [urlDraft, setUrlDraft] = useState<string>('');
+  const [applyToAllColors, setApplyToAllColors] = useState(true);
+  const [priceSavedFeedback, setPriceSavedFeedback] = useState(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
   const [manualBarcode, setManualBarcode] = useState('');
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [numberError, setNumberError] = useState<string | null>(null);
@@ -72,6 +87,17 @@ export function VariantDetailSheet({
     if (liveVariant) {
       setQtyDraft(String(liveVariant.quantity));
       setMinStockDraft(String(liveVariant.minStock));
+      setPriceDraft(
+        liveVariant.teknosaPrice !== undefined
+          ? new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(
+              liveVariant.teknosaPrice
+            )
+          : ''
+      );
+      setUrlDraft(liveVariant.teknosaUrl ?? '');
+      setApplyToAllColors(true);
+      setPriceSavedFeedback(false);
+      setPriceError(null);
       setManualBarcode('');
       setSavedFeedback(false);
       setNumberError(null);
@@ -79,7 +105,13 @@ export function VariantDetailSheet({
       setConfirmTransferBarcode(null);
       setConfirmDelete(false);
     }
-  }, [liveVariant?.id, liveVariant?.quantity, liveVariant?.minStock]);
+  }, [
+    liveVariant?.id,
+    liveVariant?.quantity,
+    liveVariant?.minStock,
+    liveVariant?.teknosaPrice,
+    liveVariant?.teknosaUrl,
+  ]);
 
   useEffect(() => {
     if (!liveVariant) {
@@ -127,6 +159,58 @@ export function VariantDetailSheet({
     }
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 1800);
+  };
+
+  const handleSavePrice = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmedPrice = priceDraft.trim();
+    let parsedPrice: number | null = null;
+    if (trimmedPrice) {
+      const candidate = parseTryPriceInput(trimmedPrice);
+      if (candidate === null) {
+        setPriceError('Geçerli bir TL fiyatı girin (ör. 89.999) veya temizlemek için boş bırakın.');
+        return;
+      }
+      parsedPrice = candidate;
+    }
+
+    const trimmedUrl = urlDraft.trim();
+    let safeUrl: string | undefined;
+    if (trimmedUrl) {
+      safeUrl = sanitizeTeknosaUrl(trimmedUrl);
+      if (!safeUrl) {
+        setPriceError('Teknosa linki yalnızca https://www.teknosa.com/... adreslerinden olmalıdır.');
+        return;
+      }
+    }
+
+    setPriceError(null);
+    if (applyToAllColors) {
+      const res = await batchUpdatePrices([
+        {
+          model: liveVariant.model,
+          storage: liveVariant.storage,
+          teknosaPrice: parsedPrice,
+          ...(trimmedUrl ? { teknosaUrl: safeUrl } : { teknosaUrl: null }),
+        },
+      ]);
+      if (res.cloudError) {
+        setPriceError(res.cloudError);
+        return;
+      }
+    } else {
+      const res = await updateVariant(liveVariant.id, {
+        teknosaPrice: parsedPrice ?? undefined,
+        teknosaUrl: safeUrl,
+      });
+      if (!res.ok) {
+        setPriceError(res.error);
+        return;
+      }
+    }
+
+    setPriceSavedFeedback(true);
+    window.setTimeout(() => setPriceSavedFeedback(false), 1800);
   };
 
   const handleAddManualBarcode = async (e: FormEvent) => {
@@ -322,6 +406,116 @@ export function VariantDetailSheet({
               </>
             ) : (
               <span>Kaydet</span>
+            )}
+          </button>
+        </form>
+
+        {/* Teknosa Fiyat Takibi */}
+        <form
+          onSubmit={(e) => void handleSavePrice(e)}
+          className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438]/70 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <Tag className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Teknosa Fiyat Takibi</span>
+            </h3>
+
+            <a
+              href={
+                sanitizeTeknosaUrl(liveVariant.teknosaUrl) ??
+                buildTeknosaSearchUrl(liveVariant.model, liveVariant.storage)
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-500/30 text-[11px] font-extrabold active:scale-95 transition-transform"
+            >
+              <span>Teknosa&apos;da Gör</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            Mevcut fiyat:{' '}
+            <span className="font-extrabold text-slate-800 dark:text-slate-100 tabular-nums">
+              {liveVariant.teknosaPrice !== undefined
+                ? formatTryPrice(liveVariant.teknosaPrice)
+                : 'Henüz girilmedi'}
+            </span>
+          </p>
+
+          <div className="grid grid-cols-1 gap-2">
+            <div>
+              <label
+                htmlFor="variant-teknosa-price"
+                className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+              >
+                Teknosa Fiyatı (₺)
+              </label>
+              <input
+                id="variant-teknosa-price"
+                type="text"
+                inputMode="numeric"
+                value={priceDraft}
+                onChange={(e) => {
+                  setPriceDraft(e.target.value);
+                  setPriceError(null);
+                }}
+                placeholder="Örn: 89.999"
+                className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-sm font-extrabold tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="variant-teknosa-url"
+                className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1"
+              >
+                Teknosa Ürün Linki (Opsiyonel)
+              </label>
+              <input
+                id="variant-teknosa-url"
+                type="url"
+                value={urlDraft}
+                onChange={(e) => {
+                  setUrlDraft(e.target.value);
+                  setPriceError(null);
+                }}
+                placeholder="https://www.teknosa.com/..."
+                className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-xs"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={applyToAllColors}
+              onChange={(e) => setApplyToAllColors(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300 text-[#1428A0]"
+            />
+            <span>
+              Bu model &amp; GB&apos;daki tüm renklere uygula ({liveVariant.model} {liveVariant.storage})
+            </span>
+          </label>
+
+          {priceError && (
+            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">
+              {priceError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className="w-full min-h-[42px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform"
+          >
+            {priceSavedFeedback ? (
+              <>
+                <Check className="w-4 h-4" />
+                <span>Fiyat Kaydedildi</span>
+              </>
+            ) : (
+              <span>Fiyatı Kaydet</span>
             )}
           </button>
         </form>

@@ -10,6 +10,7 @@ import type {
 } from '../types/inventory';
 import { DEFAULT_STORE_CODE } from '../data/seedData';
 import { normalizeTurkish } from '../utils/colors';
+import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 
 export interface CloudAuthUser {
   id: string;
@@ -28,6 +29,9 @@ interface StockVariantRow {
   quantity: number;
   min_stock: number;
   barcodes: string[] | null;
+  teknosa_price?: number | null;
+  teknosa_url?: string | null;
+  price_updated_at?: string | null;
   updated_at: string;
   updated_by: string;
 }
@@ -80,6 +84,18 @@ function normalizeSeries(value: string): SeriesName {
 }
 
 export function rowToVariant(row: StockVariantRow): StockVariant {
+  const teknosaPrice =
+    typeof row.teknosa_price === 'number' &&
+    Number.isFinite(row.teknosa_price) &&
+    row.teknosa_price >= 0
+      ? Math.round(row.teknosa_price)
+      : undefined;
+  const teknosaUrl = sanitizeTeknosaUrl(row.teknosa_url);
+  const priceUpdatedAt =
+    typeof row.price_updated_at === 'string' && row.price_updated_at.trim()
+      ? row.price_updated_at.trim()
+      : undefined;
+
   return {
     id: row.id,
     storeCode: row.store_code,
@@ -92,13 +108,16 @@ export function rowToVariant(row: StockVariantRow): StockVariant {
     quantity: row.quantity,
     minStock: row.min_stock,
     barcodes: Array.isArray(row.barcodes) ? row.barcodes : [],
+    ...(teknosaPrice !== undefined ? { teknosaPrice } : {}),
+    ...(teknosaUrl ? { teknosaUrl } : {}),
+    ...(priceUpdatedAt ? { priceUpdatedAt } : {}),
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
   };
 }
 
 export function variantToRow(variant: StockVariant): StockVariantRow {
-  return {
+  const row: StockVariantRow = {
     id: variant.id,
     store_code: variant.storeCode,
     series: variant.series,
@@ -113,6 +132,16 @@ export function variantToRow(variant: StockVariant): StockVariantRow {
     updated_at: variant.updatedAt,
     updated_by: variant.updatedBy,
   };
+  if (
+    variant.teknosaPrice !== undefined ||
+    variant.teknosaUrl !== undefined ||
+    variant.priceUpdatedAt !== undefined
+  ) {
+    row.teknosa_price = variant.teknosaPrice ?? null;
+    row.teknosa_url = sanitizeTeknosaUrl(variant.teknosaUrl) ?? null;
+    row.price_updated_at = variant.priceUpdatedAt ?? null;
+  }
+  return row;
 }
 
 export function rowToMovement(row: StockMovementRow): StockMovement {
@@ -190,7 +219,7 @@ export function isRetryableSyncError(err: unknown): boolean {
   }
 
   const nonRetryablePattern =
-    /Yetersiz stok|Varyant bulunamadı|Mağaza kodu boş|Varyant kimliği|Geçersiz (stok|hareket)|Satış işlemi|Stok girişi|duplicate key|violates (unique|check) constraint|Secret key tarayıcıda kullanılmaz|zorunludur/i;
+    /Yetersiz stok|Varyant bulunamadı|Mağaza kodu boş|Varyant kimliği|Geçersiz (stok|hareket)|Satış işlemi|Sevk işlemi|Satış veya sevk|Stok girişi|duplicate key|violates (unique|check) constraint|Secret key tarayıcıda kullanılmaz|zorunludur/i;
 
   if (err && typeof err === 'object') {
     const e = err as { code?: string; status?: number; message?: string; details?: string };
@@ -203,7 +232,9 @@ export function isRetryableSyncError(err: unknown): boolean {
       code.startsWith('22') ||
       code.startsWith('23') ||
       code === '42501' ||
+      code === '42703' ||
       code === '42P01' ||
+      code === 'PGRST204' ||
       code === 'PGRST205' ||
       code === 'PGRST116'
     ) {
@@ -305,7 +336,29 @@ export function isMissingTableError(err: unknown): boolean {
   );
 }
 
+export const MISSING_MIGRATION_004_TR_MESSAGE =
+  "Supabase veritabanında 004_transfer_and_prices.sql migrasyonu henüz çalıştırılmamış. Lütfen Supabase SQL Editor'da çalıştırın.";
+
+function isMissingMigration004Error(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const e = err as { code?: string; message?: string; details?: string };
+  const code = String(e.code ?? '').toUpperCase();
+  const combined = `${e.message ?? ''} ${e.details ?? ''}`;
+  if (
+    (code === '42703' || code === 'PGRST204') &&
+    /teknosa_price|teknosa_url|price_updated_at/i.test(combined)
+  ) {
+    return true;
+  }
+  return /stock_movements_type_check|Geçersiz hareket tipi:\s*transfer/i.test(combined);
+}
+
 export function formatSupabaseError(err: unknown, fallback = 'Supabase bağlantısı başarısız.'): string {
+  if (isMissingMigration004Error(err)) {
+    return MISSING_MIGRATION_004_TR_MESSAGE;
+  }
   if (isMissingTableError(err)) {
     return MISSING_TABLE_TR_MESSAGE;
   }
@@ -523,6 +576,9 @@ export async function updateVariantFieldsCloud(
       | 'skuCode'
       | 'minStock'
       | 'barcodes'
+      | 'teknosaPrice'
+      | 'teknosaUrl'
+      | 'priceUpdatedAt'
       | 'updatedAt'
       | 'updatedBy'
     >
@@ -541,6 +597,11 @@ export async function updateVariantFieldsCloud(
   if ('skuCode' in patch) dbPatch.sku_code = patch.skuCode ?? null;
   if (patch.minStock !== undefined) dbPatch.min_stock = patch.minStock;
   if (patch.barcodes !== undefined) dbPatch.barcodes = patch.barcodes;
+  if ('teknosaPrice' in patch) dbPatch.teknosa_price = patch.teknosaPrice ?? null;
+  if ('teknosaUrl' in patch) {
+    dbPatch.teknosa_url = sanitizeTeknosaUrl(patch.teknosaUrl) ?? null;
+  }
+  if ('priceUpdatedAt' in patch) dbPatch.price_updated_at = patch.priceUpdatedAt ?? null;
   if (patch.updatedBy !== undefined) dbPatch.updated_by = patch.updatedBy;
 
   const { data, error } = await client

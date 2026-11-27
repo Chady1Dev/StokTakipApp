@@ -1,6 +1,7 @@
 import type { MovementType, SeriesName, StockMovement, StockVariant } from '../types/inventory';
 import { canonicalizeModelName, canonicalizeStorage } from '../data/samsungCatalog';
 import { canonicalizeColorName, resolveColorHex } from './colors';
+import { sanitizeTeknosaUrl } from './priceUtils';
 
 const VALID_SERIES = new Set<SeriesName>([
   'S Serisi',
@@ -13,6 +14,7 @@ const VALID_SERIES = new Set<SeriesName>([
 
 const VALID_MOVEMENT_TYPES = new Set<MovementType>([
   'sale',
+  'transfer',
   'restock',
   'adjust',
   'return',
@@ -105,6 +107,19 @@ export function validateAndSanitizeVariant(raw: unknown): StockVariant | null {
       )
     : [];
 
+  const teknosaPrice =
+    typeof raw.teknosaPrice === 'number' &&
+    Number.isFinite(raw.teknosaPrice) &&
+    raw.teknosaPrice >= 0
+      ? Math.round(raw.teknosaPrice)
+      : undefined;
+  const teknosaUrl =
+    typeof raw.teknosaUrl === 'string' ? sanitizeTeknosaUrl(raw.teknosaUrl) : undefined;
+  const priceUpdatedAt =
+    typeof raw.priceUpdatedAt === 'string' && raw.priceUpdatedAt.trim()
+      ? raw.priceUpdatedAt.trim()
+      : undefined;
+
   return {
     id,
     storeCode: storeCode || 'TEKNOSA-SAMSUNG-01',
@@ -117,6 +132,9 @@ export function validateAndSanitizeVariant(raw: unknown): StockVariant | null {
     quantity,
     minStock,
     barcodes,
+    ...(teknosaPrice !== undefined ? { teknosaPrice } : {}),
+    ...(teknosaUrl ? { teknosaUrl } : {}),
+    ...(priceUpdatedAt ? { priceUpdatedAt } : {}),
     updatedAt:
       typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
         ? raw.updatedAt
