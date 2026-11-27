@@ -1,31 +1,20 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  Barcode,
-  Check,
-  ExternalLink,
-  Minus,
-  Plus,
-  ScanBarcode,
-  Tag,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Check, ExternalLink, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
 import type { MovementType, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
-import { classifyBarcode } from '../../utils/barcode';
 import {
   buildTeknosaSearchUrl,
+  formatPriceFreshness,
   formatTryPrice,
   parseTryPriceInput,
   sanitizeTeknosaUrl,
 } from '../../utils/priceUtils';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
+import { CRITICAL_STOCK_THRESHOLD } from '../../data/seedData';
 
 export interface VariantDetailSheetProps {
   variant: StockVariant | null;
   onClose: () => void;
-  onOpenBindScanner: (variant: StockVariant) => void;
 }
 
 const MOVEMENT_LABEL: Record<MovementType, string> = {
@@ -37,21 +26,8 @@ const MOVEMENT_LABEL: Record<MovementType, string> = {
   init: 'Başlangıç',
 };
 
-export function VariantDetailSheet({
-  variant,
-  onClose,
-  onOpenBindScanner,
-}: VariantDetailSheetProps) {
-  const {
-    variants,
-    movements,
-    updateVariant,
-    batchUpdatePrices,
-    deleteVariant,
-    findVariantByBarcode,
-    bindBarcodeToVariant,
-    unbindBarcodeFromVariant,
-  } = useInventory();
+export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps) {
+  const { variants, movements, updateVariant, deleteVariant } = useInventory();
 
   const liveVariant = useMemo(() => {
     if (!variant) {
@@ -61,20 +37,13 @@ export function VariantDetailSheet({
   }, [variants, variant]);
 
   const [qtyDraft, setQtyDraft] = useState<string>('0');
-  const [minStockDraft, setMinStockDraft] = useState<string>('2');
+  const [minStockDraft, setMinStockDraft] = useState<string>(String(CRITICAL_STOCK_THRESHOLD));
   const [priceDraft, setPriceDraft] = useState<string>('');
   const [urlDraft, setUrlDraft] = useState<string>('');
-  const [applyToAllColors, setApplyToAllColors] = useState(true);
   const [priceSavedFeedback, setPriceSavedFeedback] = useState(false);
   const [priceError, setPriceError] = useState<string | null>(null);
-  const [manualBarcode, setManualBarcode] = useState('');
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [numberError, setNumberError] = useState<string | null>(null);
-  const [barcodeError, setBarcodeError] = useState<string | null>(null);
-  const [confirmTransferBarcode, setConfirmTransferBarcode] = useState<{
-    code: string;
-    ownerLabel: string;
-  } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
@@ -84,34 +53,37 @@ export function VariantDetailSheet({
   }, [variant, variants, onClose]);
 
   useEffect(() => {
-    if (liveVariant) {
-      setQtyDraft(String(liveVariant.quantity));
-      setMinStockDraft(String(liveVariant.minStock));
-      setPriceDraft(
-        liveVariant.teknosaPrice !== undefined
-          ? new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(
-              liveVariant.teknosaPrice
-            )
-          : ''
-      );
-      setUrlDraft(liveVariant.teknosaUrl ?? '');
-      setApplyToAllColors(true);
-      setPriceSavedFeedback(false);
-      setPriceError(null);
-      setManualBarcode('');
-      setSavedFeedback(false);
-      setNumberError(null);
-      setBarcodeError(null);
-      setConfirmTransferBarcode(null);
-      setConfirmDelete(false);
+    if (!liveVariant) {
+      return;
     }
-  }, [
-    liveVariant?.id,
-    liveVariant?.quantity,
-    liveVariant?.minStock,
-    liveVariant?.teknosaPrice,
-    liveVariant?.teknosaUrl,
-  ]);
+    setPriceSavedFeedback(false);
+    setPriceError(null);
+    setSavedFeedback(false);
+    setNumberError(null);
+    setConfirmDelete(false);
+  }, [liveVariant?.id]);
+
+  useEffect(() => {
+    if (!liveVariant) {
+      return;
+    }
+    setQtyDraft(String(liveVariant.quantity));
+    setMinStockDraft(String(liveVariant.minStock));
+  }, [liveVariant?.id, liveVariant?.quantity, liveVariant?.minStock]);
+
+  useEffect(() => {
+    if (!liveVariant) {
+      return;
+    }
+    setPriceDraft(
+      liveVariant.teknosaPrice !== undefined
+        ? new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(
+            liveVariant.teknosaPrice
+          )
+        : ''
+    );
+    setUrlDraft(liveVariant.teknosaUrl ?? '');
+  }, [liveVariant?.id, liveVariant?.teknosaPrice, liveVariant?.teknosaUrl]);
 
   useEffect(() => {
     if (!liveVariant) {
@@ -185,87 +157,22 @@ export function VariantDetailSheet({
     }
 
     setPriceError(null);
-    if (applyToAllColors) {
-      const res = await batchUpdatePrices([
-        {
-          model: liveVariant.model,
-          storage: liveVariant.storage,
-          teknosaPrice: parsedPrice,
-          ...(trimmedUrl ? { teknosaUrl: safeUrl } : { teknosaUrl: null }),
-        },
-      ]);
-      if (res.cloudError) {
-        setPriceError(res.cloudError);
-        return;
-      }
-    } else {
-      const res = await updateVariant(liveVariant.id, {
-        teknosaPrice: parsedPrice ?? undefined,
-        teknosaUrl: safeUrl,
-      });
-      if (!res.ok) {
-        setPriceError(res.error);
-        return;
-      }
+    const shouldClearExistingUrl = !trimmedUrl && Boolean(liveVariant.teknosaUrl);
+    const res = await updateVariant(liveVariant.id, {
+      teknosaPrice: parsedPrice ?? undefined,
+      ...(trimmedUrl
+        ? { teknosaUrl: safeUrl }
+        : shouldClearExistingUrl
+          ? { teknosaUrl: undefined }
+          : {}),
+    });
+    if (!res.ok) {
+      setPriceError(res.error);
+      return;
     }
 
     setPriceSavedFeedback(true);
     window.setTimeout(() => setPriceSavedFeedback(false), 1800);
-  };
-
-  const handleAddManualBarcode = async (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = manualBarcode.trim();
-    if (!cleaned) {
-      setBarcodeError('Lütfen bir barkod numarası girin.');
-      return;
-    }
-
-    const classification = classifyBarcode(cleaned);
-    if (classification.kind === 'imei') {
-      setBarcodeError(
-        classification.warning ?? '15 haneli IMEI numarası ürün barkodu olarak eklenemez.'
-      );
-      return;
-    }
-    if (classification.normalized.length < 4) {
-      setBarcodeError('Barkod en az 4 karakter olmalıdır.');
-      return;
-    }
-
-    const normKey = classification.normalized.replace(/[\s-]/g, '').toUpperCase();
-    const alreadyOnSelf = liveVariant.barcodes.some(
-      (b) => b.trim().replace(/[\s-]/g, '').toUpperCase() === normKey
-    );
-    if (alreadyOnSelf) {
-      setBarcodeError('Bu barkod zaten bu varyanta bağlı.');
-      return;
-    }
-
-    const owner = findVariantByBarcode(classification.normalized);
-    if (owner && owner.id !== liveVariant.id) {
-      setBarcodeError(null);
-      setConfirmTransferBarcode({
-        code: classification.normalized,
-        ownerLabel: `${owner.model} • ${owner.storage} • ${owner.colorName}`,
-      });
-      return;
-    }
-
-    setBarcodeError(null);
-    setConfirmTransferBarcode(null);
-    await bindBarcodeToVariant(liveVariant.id, classification.normalized);
-    setManualBarcode('');
-  };
-
-  const handleConfirmTransferBarcode = async () => {
-    if (!confirmTransferBarcode) {
-      return;
-    }
-    await bindBarcodeToVariant(liveVariant.id, confirmTransferBarcode.code);
-    setConfirmTransferBarcode(null);
-    setManualBarcode('');
-    setBarcodeError(null);
   };
 
   const handleDelete = async () => {
@@ -424,7 +331,11 @@ export function VariantDetailSheet({
             <a
               href={
                 sanitizeTeknosaUrl(liveVariant.teknosaUrl) ??
-                buildTeknosaSearchUrl(liveVariant.model, liveVariant.storage)
+                buildTeknosaSearchUrl(
+                  liveVariant.model,
+                  liveVariant.storage,
+                  liveVariant.colorName
+                )
               }
               target="_blank"
               rel="noopener noreferrer"
@@ -435,14 +346,33 @@ export function VariantDetailSheet({
             </a>
           </div>
 
-          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            Mevcut fiyat:{' '}
-            <span className="font-extrabold text-slate-800 dark:text-slate-100 tabular-nums">
-              {liveVariant.teknosaPrice !== undefined
-                ? formatTryPrice(liveVariant.teknosaPrice)
-                : 'Henüz girilmedi'}
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            <span>
+              Mevcut fiyat:{' '}
+              <span className="font-extrabold text-slate-800 dark:text-slate-100 tabular-nums">
+                {liveVariant.teknosaPrice !== undefined
+                  ? formatTryPrice(liveVariant.teknosaPrice)
+                  : 'Henüz girilmedi'}
+              </span>
             </span>
-          </p>
+            {(() => {
+              const freshness = formatPriceFreshness(liveVariant.priceUpdatedAt);
+              if (!freshness || liveVariant.teknosaPrice === undefined) {
+                return null;
+              }
+              return (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    freshness.isStale
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                      : 'bg-slate-200/80 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {freshness.label}
+                </span>
+              );
+            })()}
+          </div>
 
           <div className="grid grid-cols-1 gap-2">
             <div>
@@ -487,18 +417,6 @@ export function VariantDetailSheet({
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={applyToAllColors}
-              onChange={(e) => setApplyToAllColors(e.target.checked)}
-              className="w-4 h-4 rounded border-slate-300 text-[#1428A0]"
-            />
-            <span>
-              Bu model &amp; GB&apos;daki tüm renklere uygula ({liveVariant.model} {liveVariant.storage})
-            </span>
-          </label>
-
           {priceError && (
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">
               {priceError}
@@ -519,105 +437,6 @@ export function VariantDetailSheet({
             )}
           </button>
         </form>
-
-        {/* Bağlı Barkodlar */}
-        <div className="mt-4 rounded-2xl bg-slate-50 dark:bg-[#1B2438]/70 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-              <Barcode className="w-4 h-4 text-[#1428A0] dark:text-[#60A5FA]" />
-              <span>Kayıtlı Barkodlar ({liveVariant.barcodes.length})</span>
-            </h3>
-          </div>
-
-          {liveVariant.barcodes.length > 0 ? (
-            <div className="space-y-1.5">
-              {liveVariant.barcodes.map((code) => (
-                <div
-                  key={code}
-                  className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-700"
-                >
-                  <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                    {code}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void unbindBarcodeFromVariant(liveVariant.id, code)}
-                    aria-label={`${code} barkodunu kaldır`}
-                    className="min-w-[42px] min-h-[42px] -my-1 -mr-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 flex items-center justify-center"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">
-              Bu varyanta henüz barkod bağlanmamış. Kamerayla veya elle ekleyin.
-            </p>
-          )}
-
-          <form onSubmit={(e) => void handleAddManualBarcode(e)} className="flex gap-2">
-            <input
-              type="text"
-              value={manualBarcode}
-              onChange={(e) => {
-                setManualBarcode(e.target.value);
-                setBarcodeError(null);
-                setConfirmTransferBarcode(null);
-              }}
-              placeholder="EAN-13 barkod girin..."
-              className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-xs font-mono"
-            />
-            <button
-              type="submit"
-              className="min-h-[42px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold shrink-0"
-            >
-              Ekle
-            </button>
-          </form>
-
-          {barcodeError && (
-            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">
-              {barcodeError}
-            </p>
-          )}
-
-          {confirmTransferBarcode && (
-            <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 p-3 space-y-2 text-xs">
-              <p className="font-bold text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  Bu barkod zaten <strong>{confirmTransferBarcode.ownerLabel}</strong> ürününe bağlı. Buraya taşınsın mı?
-                </span>
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmTransferBarcode(null)}
-                  className="min-h-[36px] rounded-lg bg-white dark:bg-[#131A2A] border border-amber-300 dark:border-amber-500/30 font-bold text-slate-700 dark:text-slate-200"
-                >
-                  Vazgeç
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleConfirmTransferBarcode()}
-                  className="min-h-[36px] rounded-lg bg-amber-600 text-white font-extrabold"
-                >
-                  Buraya Taşı
-                </button>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onOpenBindScanner(liveVariant)}
-            className="w-full min-h-[44px] rounded-2xl bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.99] transition-transform"
-          >
-            <ScanBarcode className="w-4 h-4" />
-            <span>Kamera ile Barkod Bağla</span>
-          </button>
-        </div>
 
         {/* Son 5 Hareket */}
         <div className="mt-4">

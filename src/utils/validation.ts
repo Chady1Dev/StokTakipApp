@@ -1,5 +1,6 @@
 import type { MovementType, SeriesName, StockMovement, StockVariant } from '../types/inventory';
 import { canonicalizeModelName, canonicalizeStorage } from '../data/samsungCatalog';
+import { CRITICAL_STOCK_THRESHOLD } from '../data/seedData';
 import { canonicalizeColorName, resolveColorHex } from './colors';
 import { sanitizeTeknosaUrl } from './priceUtils';
 
@@ -80,10 +81,10 @@ export function validateAndSanitizeVariant(raw: unknown): StockVariant | null {
 
   const minStock =
     raw.minStock === undefined
-      ? 2
+      ? CRITICAL_STOCK_THRESHOLD
       : typeof raw.minStock === 'number' && Number.isFinite(raw.minStock) && raw.minStock >= 0
         ? Math.floor(raw.minStock)
-        : 2;
+        : CRITICAL_STOCK_THRESHOLD;
 
   const series: SeriesName = VALID_SERIES.has(raw.series as SeriesName)
     ? (raw.series as SeriesName)

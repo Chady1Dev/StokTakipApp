@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type {
   CloudConfig,
+  MonthlyTargetConfig,
   MovementType,
   NewVariantInput,
   ParsedNoteItem,
@@ -19,11 +20,21 @@ import type {
   ThemeMode,
   UndoEntry,
 } from '../types/inventory';
-import { createSeedData, DEFAULT_STORE_CODE } from '../data/seedData';
+import {
+  CRITICAL_STOCK_THRESHOLD,
+  createSeedData,
+  DEFAULT_STORE_CODE,
+} from '../data/seedData';
+import {
+  DEFAULT_FLAGSHIP_TARGET,
+  DEFAULT_MASS_TARGET,
+} from '../data/commissionConfig';
 import {
   buildVariantKey,
   canonicalizeModelName,
   canonicalizeStorage,
+  getModelDedupeKey,
+  isActiveCatalogModel,
 } from '../data/samsungCatalog';
 import { canonicalizeColorName, normalizeTurkish } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
@@ -35,9 +46,12 @@ import {
 } from '../utils/validation';
 import {
   type CloudAuthUser,
+  MISSING_MIGRATION_004_TR_MESSAGE,
   createLocalBroadcastSync,
   deleteVariantCloud,
   deleteVariantsByIdsCloud,
+  fetchMonthlyTargetsCloud,
+  fetchMovementsByDateRange,
   fetchStoreSnapshot,
   formatSupabaseError,
   getCloudSession,
@@ -55,6 +69,7 @@ import {
   subscribeToStore,
   updateVariantFieldsCloud,
   uploadSeedToCloud,
+  upsertMonthlyTargetCloud,
   upsertVariantCloud,
 } from '../services/syncService';
 
@@ -68,6 +83,7 @@ const STORAGE_KEYS = {
   cloudConfig: 'stok_cloud_config_v1',
   pendingOps: 'stok_pending_ops_v1',
   authUser: 'stok_auth_user_v1',
+  monthlyTargets: 'stok_monthly_targets_v1',
 } as const;
 
 const DEFAULT_STAFF_LIST = ['Sefa', 'Gül'];
@@ -91,6 +107,22 @@ function getNormalizedVariantKey(model: string, storage: string, colorName: stri
   );
 }
 
+function resolveCanonicalInventoryModel(
+  rawModel: string,
+  existingVariants: StockVariant[]
+): string {
+  const canonical = canonicalizeModelName(rawModel) || rawModel.trim();
+  if (!canonical) {
+    return '';
+  }
+  const dedupeKey = getModelDedupeKey(canonical);
+  const existingMatch = existingVariants.find((v) => getModelDedupeKey(v.model) === dedupeKey);
+  if (existingMatch) {
+    return canonicalizeModelName(existingMatch.model) || existingMatch.model;
+  }
+  return canonical;
+}
+
 interface AdjustMeta {
   barcodeUsed?: string;
   imeiNote?: string;
@@ -108,7 +140,7 @@ export interface PriceBatchUpdateInput {
   variantId?: string;
   model?: string;
   storage?: string;
-  teknosaPrice: number | null;
+  teknosaPrice?: number | null;
   teknosaUrl?: string | null;
 }
 
@@ -125,6 +157,7 @@ export interface InventoryContextValue {
   authLoading: boolean;
   undoEntry: UndoEntry | null;
   dismissUndo: () => void;
+  dismissSyncError: () => void;
   signInWithCredentials: (
     email: string,
     password: string
@@ -167,6 +200,22 @@ export interface InventoryContextValue {
   exportJsonBackup: () => string;
   importJsonBackup: (jsonText: string) => Promise<{ ok: boolean; message: string }>;
   resetToSeedData: () => Promise<void>;
+  fetchMovementsInRange: (
+    startDate: Date,
+    endDate: Date
+  ) => Promise<{ movements: StockMovement[]; source: 'cloud' | 'local'; error?: string }>;
+  monthlyTargets: Record<string, MonthlyTargetConfig>;
+  getMonthlyTarget: (monthKey: string) => MonthlyTargetConfig;
+  saveMonthlyTarget: (
+    monthKey: string,
+    flagshipTarget: number,
+    massTarget: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  syncInventoryToActive13Models: () => Promise<{
+    added: number;
+    removed: number;
+    preserved: number;
+  }>;
 }
 
 const InventoryContext = createContext<InventoryContextValue | null>(null);
@@ -225,9 +274,10 @@ function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovem
     let variantsChanged = sanitizedVariants.length !== rawVariants.length;
     const migratedVariants = sanitizedVariants.map((v) => {
       const nextBy = migrateLegacyStaffName(v.updatedBy || 'Sefa') || 'Sefa';
-      if (nextBy !== v.updatedBy) {
+      const nextMinStock = Math.max(CRITICAL_STOCK_THRESHOLD, v.minStock);
+      if (nextBy !== v.updatedBy || nextMinStock !== v.minStock) {
         variantsChanged = true;
-        return { ...v, updatedBy: nextBy };
+        return { ...v, updatedBy: nextBy, minStock: nextMinStock };
       }
       return v;
     });
@@ -362,6 +412,30 @@ function loadCachedAuthUser(): CloudAuthUser | null {
   return null;
 }
 
+const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
+
+function loadInitialMonthlyTargets(): Record<string, MonthlyTargetConfig> {
+  const stored = readStorageJson<unknown>(STORAGE_KEYS.monthlyTargets);
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return {};
+  }
+  const clean: Record<string, MonthlyTargetConfig> = {};
+  for (const [key, val] of Object.entries(stored as Record<string, unknown>)) {
+    if (!MONTH_KEY_RE.test(key) || !val || typeof val !== 'object' || Array.isArray(val)) {
+      continue;
+    }
+    const rec = val as Record<string, unknown>;
+    clean[key] = {
+      monthKey: key,
+      flagshipTarget: sanitizeNonNegativeInt(rec.flagshipTarget, DEFAULT_FLAGSHIP_TARGET),
+      massTarget: sanitizeNonNegativeInt(rec.massTarget, DEFAULT_MASS_TARGET),
+      updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : '',
+      updatedBy: typeof rec.updatedBy === 'string' && rec.updatedBy.trim() ? rec.updatedBy.trim() : 'Sistem',
+    };
+  }
+  return clean;
+}
+
 export function InventoryProvider({ children }: { children: ReactNode }) {
   const clientIdRef = useRef<string>(generateUuid());
   const initialDataRef = useRef(loadInitialDataset());
@@ -389,6 +463,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     () => initialCloudRef.current.enabled && !initialAuthRef.current
   );
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [monthlyTargets, setMonthlyTargets] = useState<Record<string, MonthlyTargetConfig>>(
+    loadInitialMonthlyTargets
+  );
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
     const raw = readStorageJson<PendingOperation[]>(STORAGE_KEYS.pendingOps);
     const initialPending = Array.isArray(raw) ? raw.length : 0;
@@ -410,6 +487,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   staffListRef.current = staffList;
   const cloudConfigRef = useRef(cloudConfig);
   cloudConfigRef.current = cloudConfig;
+  const authUserRef = useRef(authUser);
+  authUserRef.current = authUser;
+  const monthlyTargetsRef = useRef(monthlyTargets);
+  monthlyTargetsRef.current = monthlyTargets;
   const pendingOpsRef = useRef(pendingOps);
   pendingOpsRef.current = pendingOps;
 
@@ -634,8 +715,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       setSyncStatus((prev) => ({
         ...prev,
-        state: 'synced',
-        lastSyncedAt: new Date().toISOString(),
+        state: droppedErrors.length > 0 ? 'error' : 'synced',
+        lastSyncedAt: droppedErrors.length > 0 ? prev.lastSyncedAt : new Date().toISOString(),
         errorMessage:
           droppedErrors.length > 0 ? droppedErrors[droppedErrors.length - 1] : undefined,
       }));
@@ -827,9 +908,22 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (cancelled) {
           return;
         }
-        const snapshot = await fetchStoreSnapshot(cloudConfig);
+        const [snapshot, cloudTargets] = await Promise.all([
+          fetchStoreSnapshot(cloudConfig),
+          fetchMonthlyTargetsCloud(cloudConfig).catch(() => [] as MonthlyTargetConfig[]),
+        ]);
         if (cancelled) {
           return;
+        }
+        if (cloudTargets.length > 0) {
+          setMonthlyTargets((prev) => {
+            const next = { ...prev };
+            for (const t of cloudTargets) {
+              next[t.monthKey] = t;
+            }
+            writeStorageJson(STORAGE_KEYS.monthlyTargets, next);
+            return next;
+          });
         }
         if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
           writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
@@ -837,13 +931,18 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           setVariants(snapshot.variants);
           setMovements(snapshot.movements);
         }
-        setSyncStatus((prev) => ({
-          ...prev,
-          mode: 'cloud',
-          state: 'synced',
-          lastSyncedAt: new Date().toISOString(),
-          errorMessage: undefined,
-        }));
+        setSyncStatus((prev) => {
+          if (prev.state === 'error' && prev.errorMessage === MISSING_MIGRATION_004_TR_MESSAGE) {
+            return prev;
+          }
+          return {
+            ...prev,
+            mode: 'cloud',
+            state: 'synced',
+            lastSyncedAt: new Date().toISOString(),
+            errorMessage: undefined,
+          };
+        });
       } catch {
         // Arka plan yenileme hatası ana kanalı bozmaz.
       }
@@ -855,9 +954,22 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (cancelled) {
           return;
         }
-        const snapshot = await fetchStoreSnapshot(cloudConfig);
+        const [snapshot, cloudTargets] = await Promise.all([
+          fetchStoreSnapshot(cloudConfig),
+          fetchMonthlyTargetsCloud(cloudConfig).catch(() => [] as MonthlyTargetConfig[]),
+        ]);
         if (cancelled) {
           return;
+        }
+        if (cloudTargets.length > 0) {
+          setMonthlyTargets((prev) => {
+            const next = { ...prev };
+            for (const t of cloudTargets) {
+              next[t.monthKey] = t;
+            }
+            writeStorageJson(STORAGE_KEYS.monthlyTargets, next);
+            return next;
+          });
         }
         cloudNoticeRef.current = undefined;
 
@@ -880,13 +992,18 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        setSyncStatus((prev) => ({
-          ...prev,
-          mode: 'cloud',
-          state: 'synced',
-          lastSyncedAt: new Date().toISOString(),
-          errorMessage: undefined,
-        }));
+        setSyncStatus((prev) => {
+          if (prev.state === 'error' && prev.errorMessage === MISSING_MIGRATION_004_TR_MESSAGE) {
+            return prev;
+          }
+          return {
+            ...prev,
+            mode: 'cloud',
+            state: 'synced',
+            lastSyncedAt: new Date().toISOString(),
+            errorMessage: undefined,
+          };
+        });
 
         realtimeHandle = subscribeToStore(cloudConfig, staffRef.current, clientIdRef.current, {
           onVariantChange: (eventType, variant, oldId) => {
@@ -928,13 +1045,22 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               isRealtimeSyncedRef.current = false;
               scheduleBackoffReconnect();
             }
-            setSyncStatus((prev) => ({
-              ...prev,
-              mode: 'cloud',
-              state,
-              lastSyncedAt: state === 'synced' ? new Date().toISOString() : prev.lastSyncedAt,
-              errorMessage,
-            }));
+            setSyncStatus((prev) => {
+              if (
+                state === 'synced' &&
+                prev.state === 'error' &&
+                prev.errorMessage === MISSING_MIGRATION_004_TR_MESSAGE
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                mode: 'cloud',
+                state,
+                lastSyncedAt: state === 'synced' ? new Date().toISOString() : prev.lastSyncedAt,
+                errorMessage,
+              };
+            });
           },
         });
         realtimeHandleRef.current = realtimeHandle;
@@ -1342,7 +1468,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   const addVariant = useCallback(
     async (input: NewVariantInput): Promise<AddVariantResult> => {
-      const canonicalModel = canonicalizeModelName(input.model) || input.model.trim();
+      const canonicalModel = resolveCanonicalInventoryModel(input.model, variantsRef.current);
       const canonicalStorage = canonicalizeStorage(input.storage) || input.storage.trim();
       const canonicalColor = canonicalizeColorName(input.colorName) || input.colorName.trim();
 
@@ -1388,7 +1514,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         colorHex: input.colorHex,
         skuCode: input.skuCode?.trim() || undefined,
         quantity: sanitizeNonNegativeInt(input.quantity, 0),
-        minStock: sanitizeNonNegativeInt(input.minStock, 2),
+        minStock: sanitizeNonNegativeInt(input.minStock, CRITICAL_STOCK_THRESHOLD),
         barcodes: uniqueCleanBarcodes,
         ...(cleanPrice !== undefined ? { teknosaPrice: cleanPrice, priceUpdatedAt: nowIso } : {}),
         ...(cleanTeknosaUrl ? { teknosaUrl: cleanTeknosaUrl } : {}),
@@ -1489,7 +1615,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const nextModel =
         patch.model !== undefined
-          ? canonicalizeModelName(patch.model) || patch.model.trim()
+          ? resolveCanonicalInventoryModel(patch.model, variantsRef.current)
           : existing.model;
       const nextStorage =
         patch.storage !== undefined
@@ -1724,13 +1850,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const deleteModel = useCallback(
     async (model: string) => {
       const nowIso = new Date().toISOString();
-      const targetNorm = normalizeTurkish(canonicalizeModelName(model) || model);
+      const targetKey = getModelDedupeKey(model);
       const matchingIds = variantsRef.current
-        .filter(
-          (v) =>
-            normalizeTurkish(v.model) === normalizeTurkish(model) ||
-            normalizeTurkish(canonicalizeModelName(v.model) || v.model) === targetNorm
-        )
+        .filter((v) => getModelDedupeKey(v.model) === targetKey)
         .map((v) => v.id);
 
       const idSet = new Set(matchingIds);
@@ -1796,7 +1918,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             colorName: canonicalColor,
             colorHex: item.colorHex,
             quantity: sanitizeNonNegativeInt(item.quantity, 0),
-            minStock: 2,
+            minStock: CRITICAL_STOCK_THRESHOLD,
             barcodes: [],
             updatedAt: nowIso,
             updatedBy: actor,
@@ -1873,7 +1995,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               colorName: canonicalColor,
               colorHex: item.colorHex,
               quantity: sanitizeNonNegativeInt(item.quantity, 0),
-              minStock: 2,
+              minStock: CRITICAL_STOCK_THRESHOLD,
               barcodes: [],
               updatedAt: nowIso,
               updatedBy: actor,
@@ -1975,24 +2097,31 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const nowIso = new Date().toISOString();
       const actor = staffRef.current || 'Sistem';
-      const touchedMap = new Map<string, StockVariant>();
+      const touchedMap = new Map<
+        string,
+        { variant: StockVariant; updatePrice: boolean; updateUrl: boolean }
+      >();
       const working = variantsRef.current.map((v) => ({ ...v }));
 
       for (const entry of updates) {
-        const cleanPrice =
-          entry.teknosaPrice === null
+        const hasPrice = 'teknosaPrice' in entry && entry.teknosaPrice !== undefined;
+        const cleanPrice = hasPrice
+          ? entry.teknosaPrice === null
             ? undefined
             : typeof entry.teknosaPrice === 'number' &&
                 Number.isFinite(entry.teknosaPrice) &&
                 entry.teknosaPrice >= 0
               ? Math.round(entry.teknosaPrice)
-              : undefined;
-        const hasUrl = entry.teknosaUrl !== undefined;
+              : undefined
+          : undefined;
+        const hasUrl = 'teknosaUrl' in entry && entry.teknosaUrl !== undefined;
         const cleanUrl = hasUrl ? sanitizeTeknosaUrl(entry.teknosaUrl) : undefined;
 
-        const targetNormModel = entry.model
-          ? normalizeTurkish(canonicalizeModelName(entry.model) || entry.model)
-          : null;
+        if (!hasPrice && !hasUrl) {
+          continue;
+        }
+
+        const targetModelKey = entry.model ? getModelDedupeKey(entry.model) : null;
         const targetNormStorage = entry.storage
           ? normalizeTurkish(canonicalizeStorage(entry.storage) || entry.storage)
           : null;
@@ -2002,9 +2131,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           const matchesId = entry.variantId ? candidate.id === entry.variantId : false;
           const matchesGroup =
             !entry.variantId &&
-            targetNormModel !== null &&
-            normalizeTurkish(canonicalizeModelName(candidate.model) || candidate.model) ===
-              targetNormModel &&
+            targetModelKey !== null &&
+            getModelDedupeKey(candidate.model) === targetModelKey &&
             (targetNormStorage === null ||
               normalizeTurkish(canonicalizeStorage(candidate.storage) || candidate.storage) ===
                 targetNormStorage);
@@ -2015,14 +2143,23 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
           const nextVariant: StockVariant = {
             ...candidate,
-            teknosaPrice: cleanPrice,
-            priceUpdatedAt: cleanPrice !== undefined ? nowIso : undefined,
+            ...(hasPrice
+              ? {
+                  teknosaPrice: cleanPrice,
+                  priceUpdatedAt: cleanPrice !== undefined ? nowIso : undefined,
+                }
+              : {}),
             ...(hasUrl ? { teknosaUrl: cleanUrl } : {}),
             updatedAt: nowIso,
             updatedBy: actor,
           };
           working[i] = nextVariant;
-          touchedMap.set(nextVariant.id, nextVariant);
+          const prevTouched = touchedMap.get(nextVariant.id);
+          touchedMap.set(nextVariant.id, {
+            variant: nextVariant,
+            updatePrice: Boolean(prevTouched?.updatePrice || hasPrice),
+            updateUrl: Boolean(prevTouched?.updateUrl || hasUrl),
+          });
         }
       }
 
@@ -2038,12 +2175,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       let cloudError: string | undefined;
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
-        for (const variant of touchedList) {
+        for (const { variant, updatePrice, updateUrl } of touchedList) {
           try {
             const saved = await updateVariantFieldsCloud(cfg, variant.id, {
-              teknosaPrice: variant.teknosaPrice,
-              teknosaUrl: variant.teknosaUrl,
-              priceUpdatedAt: variant.priceUpdatedAt,
+              ...(updatePrice
+                ? {
+                    teknosaPrice: variant.teknosaPrice,
+                    priceUpdatedAt: variant.priceUpdatedAt,
+                  }
+                : {}),
+              ...(updateUrl ? { teknosaUrl: variant.teknosaUrl } : {}),
               updatedAt: variant.updatedAt,
               updatedBy: variant.updatedBy,
             });
@@ -2384,6 +2525,222 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     setUndoEntry(null);
   }, []);
 
+  const dismissSyncError = useCallback(() => {
+    setSyncStatus((prev) => ({ ...prev, errorMessage: undefined }));
+  }, []);
+
+  const fetchMovementsInRange = useCallback(
+    async (
+      startDate: Date,
+      endDate: Date
+    ): Promise<{ movements: StockMovement[]; source: 'cloud' | 'local'; error?: string }> => {
+      const startDay = new Date(
+        startDate.getFullYear(),
+        startDate.getMonth(),
+        startDate.getDate(),
+        0,
+        0,
+        0,
+        0
+      );
+      const endDay = new Date(
+        endDate.getFullYear(),
+        endDate.getMonth(),
+        endDate.getDate(),
+        23,
+        59,
+        59,
+        999
+      );
+
+      const startMs = Math.min(startDay.getTime(), endDay.getTime());
+      const endMs = Math.max(startDay.getTime(), endDay.getTime());
+      const startIso = new Date(startMs).toISOString();
+      const endIso = new Date(endMs).toISOString();
+
+      const filterLocalRange = () =>
+        movementsRef.current.filter((m) => {
+          if (m.type !== 'sale' && m.type !== 'return' && m.type !== 'transfer') {
+            return false;
+          }
+          const ts = new Date(m.createdAt).getTime();
+          return !Number.isNaN(ts) && ts >= startMs && ts <= endMs;
+        });
+
+      const cfg = cloudConfigRef.current;
+      if (cfg.enabled && cfg.url && cfg.anonKey && authUserRef.current) {
+        try {
+          const remote = await fetchMovementsByDateRange(cfg, startIso, endIso);
+          return { movements: remote, source: 'cloud' };
+        } catch (err) {
+          return {
+            movements: filterLocalRange(),
+            source: 'local',
+            error: formatSupabaseError(
+              err,
+              'Bulut satış geçmişi alınamadı, yerel veriler gösteriliyor.'
+            ),
+          };
+        }
+      }
+
+      return { movements: filterLocalRange(), source: 'local' };
+    },
+    []
+  );
+
+  const getMonthlyTarget = useCallback(
+    (monthKey: string): MonthlyTargetConfig => {
+      const existing = monthlyTargets[monthKey];
+      if (existing) {
+        return existing;
+      }
+      return {
+        monthKey,
+        flagshipTarget: DEFAULT_FLAGSHIP_TARGET,
+        massTarget: DEFAULT_MASS_TARGET,
+        updatedAt: '',
+        updatedBy: 'Varsayılan',
+      };
+    },
+    [monthlyTargets]
+  );
+
+  const saveMonthlyTarget = useCallback(
+    async (
+      monthKey: string,
+      flagshipTarget: number,
+      massTarget: number
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!MONTH_KEY_RE.test(monthKey)) {
+        return { ok: false, error: 'Geçersiz ay formatı (YYYY-AA bekleniyor).' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const actor = staffRef.current || 'Sistem';
+      const nextTarget: MonthlyTargetConfig = {
+        monthKey,
+        flagshipTarget: sanitizeNonNegativeInt(flagshipTarget, DEFAULT_FLAGSHIP_TARGET),
+        massTarget: sanitizeNonNegativeInt(massTarget, DEFAULT_MASS_TARGET),
+        updatedAt: nowIso,
+        updatedBy: actor,
+      };
+
+      const nextMap: Record<string, MonthlyTargetConfig> = {
+        ...monthlyTargetsRef.current,
+        [monthKey]: nextTarget,
+      };
+      writeStorageJson(STORAGE_KEYS.monthlyTargets, nextMap);
+      setMonthlyTargets(nextMap);
+
+      const cfg = cloudConfigRef.current;
+      if (cfg.enabled && cfg.url && cfg.anonKey && authUserRef.current) {
+        try {
+          const saved = await upsertMonthlyTargetCloud(cfg, nextTarget);
+          setMonthlyTargets((prev) => {
+            const syncedMap = { ...prev, [saved.monthKey]: saved };
+            writeStorageJson(STORAGE_KEYS.monthlyTargets, syncedMap);
+            return syncedMap;
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            error: formatSupabaseError(err, 'Aylık hedef buluta kaydedilemedi.'),
+          };
+        }
+      }
+
+      return { ok: true };
+    },
+    []
+  );
+
+  const syncInventoryToActive13Models = useCallback(async (): Promise<{
+    added: number;
+    removed: number;
+    preserved: number;
+  }> => {
+    const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
+    const nowIso = new Date().toISOString();
+    const seed = createSeedData(storeCode);
+
+    const preserved: StockVariant[] = [];
+    const removedIds: string[] = [];
+
+    for (const v of variantsRef.current) {
+      if (isActiveCatalogModel(v.model)) {
+        const canonical = canonicalizeModelName(v.model) || v.model;
+        preserved.push(canonical === v.model ? v : { ...v, model: canonical });
+      } else {
+        removedIds.push(v.id);
+      }
+    }
+
+    const existingModelKeys = new Set(preserved.map((v) => getModelDedupeKey(v.model)));
+    const missingSeedVariants = seed.variants.filter(
+      (sv) => !existingModelKeys.has(getModelDedupeKey(sv.model))
+    );
+
+    const nextVariants = [...preserved, ...missingSeedVariants];
+    writeStorageJson(STORAGE_KEYS.variants, nextVariants);
+    setVariants(nextVariants);
+    notifyLocalTabs();
+
+    const cfg = cloudConfigRef.current;
+    if (cfg.enabled) {
+      if (removedIds.length > 0) {
+        try {
+          await deleteVariantsByIdsCloud(cfg, removedIds);
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            enqueueOp({
+              id: generateUuid(),
+              kind: 'delete_ids',
+              createdAt: nowIso,
+              payload: { ids: removedIds },
+            });
+          }
+        }
+      }
+
+      if (missingSeedVariants.length > 0) {
+        try {
+          const synced = await uploadSeedToCloud(cfg, missingSeedVariants, []);
+          const byKey = new Map(
+            synced.variants.map((v) => [
+              getNormalizedVariantKey(v.model, v.storage, v.colorName),
+              v,
+            ])
+          );
+          setVariants((prev) => {
+            const reconciled = prev.map(
+              (v) => byKey.get(getNormalizedVariantKey(v.model, v.storage, v.colorName)) ?? v
+            );
+            writeStorageJson(STORAGE_KEYS.variants, reconciled);
+            return reconciled;
+          });
+        } catch (err) {
+          if (isRetryableSyncError(err)) {
+            for (const v of missingSeedVariants) {
+              enqueueOp({
+                id: generateUuid(),
+                kind: 'upsert',
+                createdAt: nowIso,
+                payload: { variant: v },
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      added: missingSeedVariants.length,
+      removed: removedIds.length,
+      preserved: preserved.length,
+    };
+  }, [enqueueOp, notifyLocalTabs]);
+
   const value: InventoryContextValue = {
     variants,
     movements,
@@ -2397,6 +2754,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     authLoading,
     undoEntry,
     dismissUndo,
+    dismissSyncError,
     signInWithCredentials,
     signOutCloud,
     adjustStock,
@@ -2423,6 +2781,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     exportJsonBackup,
     importJsonBackup,
     resetToSeedData,
+    fetchMovementsInRange,
+    monthlyTargets,
+    getMonthlyTarget,
+    saveMonthlyTarget,
+    syncInventoryToActive13Models,
   };
 
   return <InventoryContext.Provider value={value}>{children}</InventoryContext.Provider>;

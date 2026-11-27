@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { StockMovement } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
+import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 const RETURNED_IDS_STORAGE_KEY = 'stok_returned_ids_v1';
 
@@ -232,19 +233,20 @@ export function MovementsView() {
       return;
     }
     returningIdsRef.current.add(m.id);
-    setReturnedIds((prev) => {
-      const next = { ...prev, [m.id]: true };
-      saveReturnedIds(next);
-      return next;
-    });
     try {
-      if (m.type === 'transfer') {
-        await adjustStock(m.variantId, Math.abs(m.delta), 'adjust', {
-          note: 'Sevk geri alındı',
-        });
-      } else {
-        await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
-          note: 'Müşteri iadesi / geri al',
+      const saved =
+        m.type === 'transfer'
+          ? await adjustStock(m.variantId, Math.abs(m.delta), 'adjust', {
+              note: 'Sevk geri alındı',
+            })
+          : await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
+              note: 'Müşteri iadesi / geri al',
+            });
+      if (saved) {
+        setReturnedIds((prev) => {
+          const next = { ...prev, [m.id]: true };
+          saveReturnedIds(next);
+          return next;
         });
       }
     } finally {
@@ -319,7 +321,7 @@ export function MovementsView() {
 
       {/* Filtreler */}
       <div className="space-y-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <HorizontalScrollStrip className="flex items-center gap-1.5 pb-0.5">
           {(
             [
               { id: 'today', label: 'Bugün' },
@@ -364,9 +366,9 @@ export function MovementsView() {
               {item.label}
             </button>
           ))}
-        </div>
+        </HorizontalScrollStrip>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <HorizontalScrollStrip className="flex items-center gap-1.5 pb-0.5">
           {staffOptions.map((name) => (
             <button
               key={name}
@@ -381,7 +383,7 @@ export function MovementsView() {
               {name === 'Tümü' ? 'Tüm Danışmanlar' : name}
             </button>
           ))}
-        </div>
+        </HorizontalScrollStrip>
       </div>
 
       {/* Hareket Listesi */}
@@ -444,18 +446,11 @@ export function MovementsView() {
                   </span>
                 </div>
 
-                {(m.imeiNote || m.note) && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {m.imeiNote && (
-                      <span className="px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-bold">
-                        IMEI: {m.imeiNote}
-                      </span>
-                    )}
-                    {m.note && (
-                      <span className="text-xs text-slate-500 dark:text-slate-400 break-words">
-                        {m.note}
-                      </span>
-                    )}
+                {m.note && (
+                  <div className="pt-0.5">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 break-words">
+                      {m.note}
+                    </span>
                   </div>
                 )}
 

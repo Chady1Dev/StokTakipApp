@@ -2,10 +2,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Minus, PackageX, Plus, Search, Tag, Trash2, Truck, X } from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
+import { CRITICAL_STOCK_THRESHOLD } from '../../data/seedData';
 import { normalizeTurkish } from '../../utils/colors';
 import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
-import { getCatalogModelRank } from '../../data/samsungCatalog';
+import {
+  ACTIVE_13_MODELS,
+  canonicalizeModelName,
+  getCatalogModelRank,
+  getModelDedupeKey,
+  isActiveCatalogModel,
+} from '../../data/samsungCatalog';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 import { ModelCard } from './ModelCard';
 
@@ -13,7 +20,7 @@ export interface StockDashboardProps {
   onSelectVariant: (variant: StockVariant) => void;
   onOpenAddVariant: () => void;
   onOpenPriceTracker: () => void;
-  onOpenBindScanner: (variant: StockVariant) => void;
+  onOpenModelLinks?: () => void;
 }
 
 type FilterChip =
@@ -21,8 +28,6 @@ type FilterChip =
   | 'S Serisi'
   | 'A Serisi'
   | 'Z Serisi'
-  | 'Note Serisi'
-  | 'M Serisi'
   | 'Kritik'
   | 'Tükendi';
 
@@ -38,11 +43,21 @@ export function StockDashboard({
   onSelectVariant,
   onOpenAddVariant,
   onOpenPriceTracker,
-  onOpenBindScanner,
+  onOpenModelLinks,
 }: StockDashboardProps) {
-  const { variants, movements, adjustStock, deleteModel, soundEnabled } = useInventory();
+  const {
+    variants,
+    movements,
+    syncStatus,
+    adjustStock,
+    deleteModel,
+    syncInventoryToActive13Models,
+    soundEnabled,
+  } = useInventory();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterChip>('Tümü');
+  const [isSyncingActive13, setIsSyncingActive13] = useState(false);
+  const [active13BannerDismissed, setActive13BannerDismissed] = useState(false);
   const [pendingAdjust, setPendingAdjust] = useState<{
     variant: StockVariant;
     delta: -1 | 1;
@@ -50,6 +65,7 @@ export function StockDashboard({
   const [deductType, setDeductType] = useState<'sale' | 'transfer'>('sale');
   const [transferQty, setTransferQty] = useState(1);
   const [transferNote, setTransferNote] = useState('');
+  const [adjustError, setAdjustError] = useState<string | null>(null);
   const [isConfirmingAdjust, setIsConfirmingAdjust] = useState(false);
   const [pendingDeleteModel, setPendingDeleteModel] = useState<{
     model: string;
@@ -70,6 +86,7 @@ export function StockDashboard({
       setDeductType('sale');
       setTransferQty(1);
       setTransferNote('');
+      setAdjustError(null);
     }
   }, [pendingAdjust]);
 
@@ -122,23 +139,36 @@ export function StockDashboard({
       return;
     }
 
+    setAdjustError(null);
     setIsConfirmingAdjust(true);
     try {
+      const saved =
+        pendingAdjust.delta < 0
+          ? await adjustStock(
+              livePendingVariant.id,
+              deductType === 'sale' ? -1 : -safeTransferQty,
+              deductType,
+              deductType === 'transfer' && transferNote.trim()
+                ? { note: transferNote.trim() }
+                : undefined
+            )
+          : await adjustStock(livePendingVariant.id, pendingAdjust.delta, 'restock');
+
+      if (!saved) {
+        if (soundEnabled) {
+          playScanBeep('error');
+        }
+        vibrateFeedback('error');
+        setAdjustError(
+          'İşlem buluta kaydedilemedi. Bağlantıyı veya Ayarlar ekranındaki senkronizasyon uyarısını kontrol edin.'
+        );
+        return;
+      }
+
       if (soundEnabled) {
         playScanBeep('success');
       }
       vibrateFeedback('short');
-      if (pendingAdjust.delta < 0) {
-        const cleanNote = transferNote.trim();
-        await adjustStock(
-          livePendingVariant.id,
-          deductType === 'sale' ? -1 : -safeTransferQty,
-          deductType,
-          deductType === 'transfer' && cleanNote ? { note: cleanNote } : undefined
-        );
-      } else {
-        await adjustStock(livePendingVariant.id, pendingAdjust.delta, 'restock');
-      }
       setPendingAdjust(null);
     } finally {
       setIsConfirmingAdjust(false);
@@ -149,7 +179,7 @@ export function StockDashboard({
     const now = new Date();
     const totalUnits = variants.reduce((sum, v) => sum + v.quantity, 0);
     const criticalCount = variants.filter(
-      (v) => v.quantity > 0 && v.quantity <= v.minStock
+      (v) => v.quantity > 0 && v.quantity <= Math.max(CRITICAL_STOCK_THRESHOLD, v.minStock)
     ).length;
     const outCount = variants.filter((v) => v.quantity === 0).length;
 
@@ -179,9 +209,28 @@ export function StockDashboard({
     };
   }, [variants, movements]);
 
+  const needsActive13Sync = useMemo(() => {
+    const hasLegacy = variants.some((v) => !isActiveCatalogModel(v.model));
+    const presentKeys = new Set(variants.map((v) => getModelDedupeKey(v.model)));
+    const missingActive = ACTIVE_13_MODELS.some((m) => !presentKeys.has(getModelDedupeKey(m)));
+    return hasLegacy || missingActive;
+  }, [variants]);
+
+  const handleSyncActive13Banner = async () => {
+    if (isSyncingActive13) {
+      return;
+    }
+    setIsSyncingActive13(true);
+    try {
+      await syncInventoryToActive13Models();
+      setActive13BannerDismissed(true);
+    } finally {
+      setIsSyncingActive13(false);
+    }
+  };
+
   const filteredVariants = useMemo(() => {
     const normQuery = normalizeTurkish(searchQuery);
-    const barcodeQuery = searchQuery.trim().replace(/[\s-]/g, '').toUpperCase();
 
     return variants.filter((variant) => {
       if (activeFilter === 'S Serisi' && variant.series !== 'S Serisi') {
@@ -193,15 +242,9 @@ export function StockDashboard({
       if (activeFilter === 'Z Serisi' && variant.series !== 'Z Serisi') {
         return false;
       }
-      if (activeFilter === 'Note Serisi' && variant.series !== 'Note Serisi') {
-        return false;
-      }
-      if (activeFilter === 'M Serisi' && variant.series !== 'M Serisi') {
-        return false;
-      }
       if (
         activeFilter === 'Kritik' &&
-        !(variant.quantity > 0 && variant.quantity <= variant.minStock)
+        !(variant.quantity > 0 && variant.quantity <= Math.max(CRITICAL_STOCK_THRESHOLD, variant.minStock))
       ) {
         return false;
       }
@@ -216,18 +259,7 @@ export function StockDashboard({
       const haystack = normalizeTurkish(
         `${variant.model} ${variant.storage} ${variant.colorName} ${variant.series} ${variant.skuCode ?? ''}`
       );
-      if (haystack.includes(normQuery)) {
-        return true;
-      }
-
-      if (
-        barcodeQuery &&
-        variant.barcodes.some((b) => b.replace(/[\s-]/g, '').toUpperCase().includes(barcodeQuery))
-      ) {
-        return true;
-      }
-
-      return false;
+      return haystack.includes(normQuery);
     });
   }, [variants, searchQuery, activeFilter]);
 
@@ -235,11 +267,13 @@ export function StockDashboard({
     const map = new Map<string, { model: string; series: SeriesName; items: StockVariant[] }>();
 
     for (const v of filteredVariants) {
-      const existing = map.get(v.model);
+      const dedupeKey = getModelDedupeKey(v.model);
+      const displayModel = canonicalizeModelName(v.model) || v.model;
+      const existing = map.get(dedupeKey);
       if (existing) {
         existing.items.push(v);
       } else {
-        map.set(v.model, { model: v.model, series: v.series, items: [v] });
+        map.set(dedupeKey, { model: displayModel, series: v.series, items: [v] });
       }
     }
 
@@ -258,8 +292,6 @@ export function StockDashboard({
     { id: 'S Serisi', label: 'S Serisi' },
     { id: 'A Serisi', label: 'A Serisi' },
     { id: 'Z Serisi', label: 'Z Serisi' },
-    { id: 'Note Serisi', label: 'Note Serisi' },
-    { id: 'M Serisi', label: 'M Serisi' },
     { id: 'Kritik', label: 'Kritik', count: kpis.criticalCount },
     { id: 'Tükendi', label: 'Tükendi', count: kpis.outCount },
   ];
@@ -271,6 +303,36 @@ export function StockDashboard({
 
   return (
     <div className="space-y-3.5">
+      {needsActive13Sync && !active13BannerDismissed && (
+        <div className="rounded-2xl bg-[#E8ECFA]/80 dark:bg-blue-500/15 border border-[#1428A0]/20 dark:border-blue-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-[#1428A0] dark:text-blue-200">
+              13 Aktif Samsung Modeli Kataloğu Hazır
+            </p>
+            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              Mevcut aktif model stok ve fiyatları korunur.
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={isSyncingActive13}
+              onClick={() => void handleSyncActive13Banner()}
+              className="min-h-[34px] px-3 rounded-xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-[11px] font-extrabold active:scale-95 transition-transform disabled:opacity-50"
+            >
+              {isSyncingActive13 ? 'Güncelleniyor...' : '13 Aktif Modele Güncelle'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActive13BannerDismissed(true)}
+              aria-label="Katalog güncelleme uyarısını kapat"
+              className="w-7 h-7 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800 flex items-center justify-center"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
       {/* Arama + Hızlı Ekle */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1 min-w-0">
@@ -279,7 +341,7 @@ export function StockDashboard({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Model, renk, GB veya barkod ara..."
+            placeholder="Model, renk veya GB ara..."
             aria-label="Stok ara"
             className="w-full min-h-[44px] pl-10 pr-10 rounded-2xl bg-white dark:bg-[#131A2A] border border-slate-200/90 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1428A0]/40 dark:focus:ring-blue-500/40"
           />
@@ -409,12 +471,12 @@ export function StockDashboard({
                 activeFilter === 'Tükendi'
               }
               onSelectVariant={onSelectVariant}
-              onOpenBindScanner={onOpenBindScanner}
+              onOpenModelLinks={onOpenModelLinks}
               onRequestAdjust={(variant, delta) => setPendingAdjust({ variant, delta })}
               onRequestDeleteModel={(modelName) => {
-                const targetNorm = normalizeTurkish(modelName);
+                const targetKey = getModelDedupeKey(modelName);
                 const allForModel = variants.filter(
-                  (v) => normalizeTurkish(v.model) === targetNorm
+                  (v) => getModelDedupeKey(v.model) === targetKey
                 );
                 setPendingDeleteModel({
                   model: modelName,
@@ -659,6 +721,15 @@ export function StockDashboard({
                   />
                 </div>
               </div>
+            )}
+
+            {adjustError && (
+              <p
+                role="alert"
+                className="mt-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 px-3 py-2 text-xs font-bold text-rose-700 dark:text-rose-300"
+              >
+                {syncStatus.errorMessage || adjustError}
+              </p>
             )}
 
             {/* Onay / Vazgeç Butonları */}

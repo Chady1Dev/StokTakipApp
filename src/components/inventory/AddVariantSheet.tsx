@@ -4,21 +4,20 @@ import type { SeriesName, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
 import { SAMSUNG_COLOR_PRESETS, normalizeTurkish, resolveColorHex } from '../../utils/colors';
 import { inferSeriesFromModel } from '../../utils/noteParser';
-import { classifyBarcode } from '../../utils/barcode';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
-import { CATALOG_SERIES, SAMSUNG_MODEL_CATALOG } from '../../data/samsungCatalog';
+import { ACTIVE_SERIES, SAMSUNG_MODEL_CATALOG, getModelDedupeKey } from '../../data/samsungCatalog';
+import { CRITICAL_STOCK_THRESHOLD } from '../../data/seedData';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 export interface AddVariantSheetProps {
   isOpen: boolean;
   onClose: () => void;
-  initialBarcode?: string;
 }
 
 const STORAGE_OPTIONS = ['128 GB', '256 GB', '512 GB', '1 TB'];
 
-export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantSheetProps) {
-  const { addVariant, findVariantByKey, findVariantByBarcode, adjustStock } = useInventory();
+export function AddVariantSheet({ isOpen, onClose }: AddVariantSheetProps) {
+  const { variants, addVariant, findVariantByKey, adjustStock } = useInventory();
 
   const [series, setSeries] = useState<SeriesName>('S Serisi');
   const [model, setModel] = useState('');
@@ -26,8 +25,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
   const [colorName, setColorName] = useState('Siyah');
   const [skuCode, setSkuCode] = useState('');
   const [quantity, setQuantity] = useState(1);
-  const [minStock, setMinStock] = useState(2);
-  const [barcode, setBarcode] = useState('');
+  const [minStock, setMinStock] = useState(CRITICAL_STOCK_THRESHOLD);
   const [error, setError] = useState('');
   const [submittedDuplicate, setSubmittedDuplicate] = useState<StockVariant | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -40,13 +38,12 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
       setColorName('Siyah');
       setSkuCode('');
       setQuantity(1);
-      setMinStock(2);
-      setBarcode(initialBarcode?.trim() ?? '');
+      setMinStock(CRITICAL_STOCK_THRESHOLD);
       setError('');
       setSubmittedDuplicate(null);
       setSubmitting(false);
     }
-  }, [isOpen, initialBarcode]);
+  }, [isOpen]);
 
   useEffect(() => {
     setSubmittedDuplicate(null);
@@ -87,20 +84,17 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
   }, [findVariantByKey, model, storage, colorName]);
 
   const matchedDuplicate = submittedDuplicate ?? liveDuplicate;
+  const existingModelName = useMemo(() => {
+    const cleanModel = model.trim();
+    if (!cleanModel) {
+      return null;
+    }
+    const key = getModelDedupeKey(cleanModel);
+    const matched = variants.find((v) => getModelDedupeKey(v.model) === key);
+    return matched?.model ?? null;
+  }, [model, variants]);
   const parsedQty = sanitizeNonNegativeInt(quantity, 0);
   const addAmountToExisting = Math.max(1, parsedQty);
-
-  const cleanBarcodeInput = barcode.trim().replace(/[\s-]/g, '');
-  const barcodeOwnerConflict = useMemo(() => {
-    if (!cleanBarcodeInput) {
-      return null;
-    }
-    const classified = classifyBarcode(cleanBarcodeInput);
-    if (classified.kind === 'imei' || classified.normalized.length < 4) {
-      return null;
-    }
-    return findVariantByBarcode(classified.normalized) ?? null;
-  }, [cleanBarcodeInput, findVariantByBarcode]);
 
   if (!isOpen) {
     return null;
@@ -148,29 +142,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
     }
 
     const safeQty = sanitizeNonNegativeInt(quantity, 0);
-    const safeMinStock = sanitizeNonNegativeInt(minStock, 2);
-
-    if (cleanBarcodeInput) {
-      const classified = classifyBarcode(cleanBarcodeInput);
-      if (classified.kind === 'imei') {
-        setError(
-          classified.warning ??
-            '15 haneli IMEI numarası ürün barkodu olarak kaydedilemez.'
-        );
-        return;
-      }
-      if (classified.normalized.length < 4) {
-        setError('Geçerli bir EAN veya ürün barkodu en az 4 karakter olmalıdır.');
-        return;
-      }
-      const existingOwner = findVariantByBarcode(classified.normalized);
-      if (existingOwner) {
-        setError(
-          `Bu barkod zaten "${existingOwner.model} • ${existingOwner.storage} • ${existingOwner.colorName}" varyantına kayıtlı.`
-        );
-        return;
-      }
-    }
+    const safeMinStock = sanitizeNonNegativeInt(minStock, CRITICAL_STOCK_THRESHOLD);
 
     setError('');
     setSubmitting(true);
@@ -184,7 +156,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
         skuCode: skuCode.trim() || undefined,
         quantity: safeQty,
         minStock: safeMinStock,
-        barcodes: cleanBarcodeInput ? [cleanBarcodeInput] : [],
+        barcodes: [],
       });
       if (result.status === 'duplicate') {
         setSubmittedDuplicate(result.existing);
@@ -238,7 +210,7 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
               Seri
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {CATALOG_SERIES.map((opt) => (
+              {ACTIVE_SERIES.map((opt) => (
                 <button
                   key={opt}
                   type="button"
@@ -301,6 +273,11 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
                 />
               </div>
             </div>
+            {existingModelName && !matchedDuplicate && (
+              <p className="mt-1.5 rounded-xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200/80 dark:border-blue-500/30 px-2.5 py-1.5 text-[11px] font-bold text-[#1428A0] dark:text-blue-300">
+                Bu model stokta kayıtlı ({existingModelName}) — mevcut modele yeni seçenek olarak eklenecek
+              </p>
+            )}
           </div>
 
           {/* Kapasite */}
@@ -418,51 +395,19 @@ export function AddVariantSheet({ isOpen, onClose, initialBarcode }: AddVariantS
             </div>
           </div>
 
-          {/* SKU & Opsiyonel Barkod */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                SKU Kodu (Opsiyonel)
-              </label>
-              <input
-                type="text"
-                value={skuCode}
-                onChange={(e) => setSkuCode(e.target.value)}
-                placeholder="SM-S948..."
-                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                EAN Barkod (Opsiyonel)
-              </label>
-              <input
-                type="text"
-                value={barcode}
-                onChange={(e) => {
-                  setBarcode(e.target.value);
-                  setError('');
-                }}
-                placeholder="8806095..."
-                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-mono"
-              />
-            </div>
+          {/* SKU Kodu */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              SKU Kodu (Opsiyonel)
+            </label>
+            <input
+              type="text"
+              value={skuCode}
+              onChange={(e) => setSkuCode(e.target.value)}
+              placeholder="SM-S948..."
+              className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-mono"
+            />
           </div>
-
-          {barcodeOwnerConflict && !error && (
-            <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 px-3.5 py-2.5 flex items-start gap-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
-                Bu barkod zaten{' '}
-                <strong>
-                  {barcodeOwnerConflict.model} • {barcodeOwnerConflict.storage} •{' '}
-                  {barcodeOwnerConflict.colorName}
-                </strong>{' '}
-                ürününe bağlı.
-              </span>
-            </div>
-          )}
 
           {matchedDuplicate && (
             <div

@@ -1,6 +1,7 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   CloudConfig,
+  MonthlyTargetConfig,
   MovementType,
   OnlinePeer,
   SeriesName,
@@ -472,6 +473,123 @@ export async function fetchStoreSnapshot(config: CloudConfig): Promise<{
   return { variants, movements };
 }
 
+export async function fetchMovementsByDateRange(
+  config: CloudConfig,
+  startIso: string,
+  endIso: string
+): Promise<StockMovement[]> {
+  const client = getSupabaseClient(config);
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 10;
+  const rows: StockMovementRow[] = [];
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const from = page * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+    const { data, error } = await client
+      .from('stock_movements')
+      .select('*')
+      .eq('store_code', config.storeCode)
+      .gte('created_at', startIso)
+      .lte('created_at', endIso)
+      .in('type', ['sale', 'return', 'transfer'])
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      if (isMissingTableError(error)) {
+        throw new Error(MISSING_TABLE_TR_MESSAGE);
+      }
+      throw toSyncError('Tarih aralığı satış hareketleri okunamadı', error);
+    }
+
+    const chunk = (data ?? []) as StockMovementRow[];
+    rows.push(...chunk);
+    if (chunk.length < PAGE_SIZE) {
+      break;
+    }
+  }
+
+  return rows.map(rowToMovement);
+}
+
+interface MonthlyTargetRow {
+  store_code: string;
+  month_key: string;
+  flagship_target: number;
+  mass_target: number;
+  updated_at: string;
+  updated_by: string;
+}
+
+export const MISSING_MIGRATION_006_TR_MESSAGE =
+  "Supabase veritabanında 006_monthly_targets.sql migrasyonu henüz çalıştırılmamış. Lütfen Supabase SQL Editor'da çalıştırın.";
+
+function rowToMonthlyTarget(row: MonthlyTargetRow): MonthlyTargetConfig {
+  return {
+    monthKey: row.month_key,
+    flagshipTarget: Math.max(0, Math.round(row.flagship_target)),
+    massTarget: Math.max(0, Math.round(row.mass_target)),
+    updatedAt: row.updated_at,
+    updatedBy: row.updated_by,
+  };
+}
+
+export async function fetchMonthlyTargetsCloud(
+  config: CloudConfig
+): Promise<MonthlyTargetConfig[]> {
+  const client = getSupabaseClient(config);
+  const { data, error } = await client
+    .from('monthly_targets')
+    .select('store_code, month_key, flagship_target, mass_target, updated_at, updated_by')
+    .eq('store_code', config.storeCode)
+    .order('month_key', { ascending: false });
+
+  if (error) {
+    if (isMissingTableError(error)) {
+      return [];
+    }
+    throw toSyncError('Aylık hedefler okunamadı', error);
+  }
+
+  return ((data ?? []) as MonthlyTargetRow[]).map(rowToMonthlyTarget);
+}
+
+export async function upsertMonthlyTargetCloud(
+  config: CloudConfig,
+  target: MonthlyTargetConfig
+): Promise<MonthlyTargetConfig> {
+  const client = getSupabaseClient(config);
+  const { data, error } = await client
+    .from('monthly_targets')
+    .upsert(
+      {
+        store_code: config.storeCode,
+        month_key: target.monthKey,
+        flagship_target: Math.max(0, Math.round(target.flagshipTarget)),
+        mass_target: Math.max(0, Math.round(target.massTarget)),
+        updated_at: target.updatedAt,
+        updated_by: target.updatedBy,
+      },
+      { onConflict: 'store_code,month_key' }
+    )
+    .select('store_code, month_key, flagship_target, mass_target, updated_at, updated_by')
+    .single();
+
+  if (error) {
+    if (isMissingTableError(error)) {
+      throw new SyncServiceError(MISSING_MIGRATION_006_TR_MESSAGE, {
+        code: error.code ?? 'PGRST205',
+        status: 404,
+        retryable: false,
+      });
+    }
+    throw toSyncError('Aylık hedef kaydedilemedi', error);
+  }
+
+  return rowToMonthlyTarget(data as MonthlyTargetRow);
+}
+
 export async function rpcAdjustStock(
   config: CloudConfig,
   params: {
@@ -684,7 +802,20 @@ function dedupeVariantRowsForCloud(
     rows.push(rowWithoutId);
   }
 
-  return rows;
+  const hasAnyPriceFields = rows.some(
+    (r) => 'teknosa_price' in r || 'teknosa_url' in r || 'price_updated_at' in r
+  );
+  if (!hasAnyPriceFields) {
+    return rows;
+  }
+
+  // PostgREST toplu upsert'te tüm nesnelerin birebir aynı anahtar kümesine sahip olması gerekir.
+  return rows.map((r) => ({
+    ...r,
+    teknosa_price: r.teknosa_price ?? null,
+    teknosa_url: r.teknosa_url ?? null,
+    price_updated_at: r.price_updated_at ?? null,
+  }));
 }
 
 export async function uploadSeedToCloud(
@@ -711,14 +842,19 @@ export async function uploadSeedToCloud(
   const reconciledVariants = ((savedVariants ?? []) as StockVariantRow[]).map(rowToVariant);
   const idByKey = new Map<string, string>();
   for (const v of reconciledVariants) {
-    idByKey.set(`${v.model}::${v.storage}::${v.colorName}`, v.id);
+    idByKey.set(
+      `${normalizeTurkish(v.model)}::${normalizeTurkish(v.storage)}::${normalizeTurkish(v.colorName)}`,
+      v.id
+    );
   }
 
   let reconciledMovements: StockMovement[] = [];
   if (movements.length > 0) {
     const movementRows = movements.map((m) => {
-      const key = `${m.modelSnapshot}::${m.storageSnapshot}::${m.colorSnapshot}`;
-      const resolvedVariantId = idByKey.get(key) ?? m.variantId;
+      const key = `${normalizeTurkish(m.modelSnapshot)}::${normalizeTurkish(m.storageSnapshot)}::${normalizeTurkish(m.colorSnapshot)}`;
+      const candidateVariantId = idByKey.get(key) ?? m.variantId;
+      const resolvedVariantId =
+        candidateVariantId && UUID_RE.test(candidateVariantId) ? candidateVariantId : null;
       const row = movementToRow({
         ...m,
         storeCode: config.storeCode,

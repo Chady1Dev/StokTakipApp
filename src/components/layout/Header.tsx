@@ -1,11 +1,14 @@
 import { Loader2, Moon, Smartphone, Sun } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
+import type { StockVariant } from '../../types/inventory';
+import { NotificationBell } from './NotificationBell';
 
 export interface HeaderProps {
   onOpenSettingsTab: () => void;
+  onSelectVariant?: (variant: StockVariant) => void;
 }
 
-export function Header({ onOpenSettingsTab }: HeaderProps) {
+export function Header({ onOpenSettingsTab, onSelectVariant }: HeaderProps) {
   const { staffName, theme, syncStatus, toggleTheme } = useInventory();
 
   const staffInitial = (staffName.trim().charAt(0) || 'S').toLocaleUpperCase('tr-TR');
@@ -71,6 +74,8 @@ export function Header({ onOpenSettingsTab }: HeaderProps) {
               {staffName}
             </span>
           </button>
+
+          <NotificationBell onSelectVariant={onSelectVariant} />
 
           <button
             type="button"

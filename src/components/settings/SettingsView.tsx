@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
-  Check,
   Cloud,
   Download,
   Lock,
@@ -12,20 +11,26 @@ import {
   Sun,
   Upload,
   UserCheck,
-  UserPlus,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
 import { MAX_BACKUP_FILE_BYTES } from '../../utils/validation';
+import { ModelLinksSection } from './ModelLinksSection';
 
-export function SettingsView() {
+export interface SettingsViewProps {
+  focusSection?: 'model-links' | null;
+  onClearFocusSection?: () => void;
+}
+
+export function SettingsView({
+  focusSection = null,
+  onClearFocusSection,
+}: SettingsViewProps = {}) {
   const {
     staffName,
     staffList,
     setStaffName,
-    addStaffMember,
     theme,
     toggleTheme,
     soundEnabled,
@@ -39,47 +44,16 @@ export function SettingsView() {
     exportJsonBackup,
     importJsonBackup,
     resetToSeedData,
+    syncInventoryToActive13Models,
   } = useInventory();
 
-  const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
-  const [newStaffName, setNewStaffName] = useState('');
   const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(
     null
   );
   const [confirmReset, setConfirmReset] = useState(false);
   const [flushing, setFlushing] = useState(false);
+  const [syncingActive13, setSyncingActive13] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const newStaffInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (!isAddStaffOpen) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      newStaffInputRef.current?.focus();
-    }, 30);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsAddStaffOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [isAddStaffOpen]);
-
-  const handleCreateStaff = (e: FormEvent) => {
-    e.preventDefault();
-    const clean = newStaffName.trim();
-    if (!clean) {
-      return;
-    }
-    addStaffMember(clean);
-    setNewStaffName('');
-    setIsAddStaffOpen(false);
-  };
 
   const handleExportBackup = () => {
     const json = exportJsonBackup();
@@ -135,6 +109,22 @@ export function SettingsView() {
     setBackupFeedback({ ok: true, message: 'Başlangıç demo verileri geri yüklendi.' });
   };
 
+  const handleSyncActive13 = async () => {
+    if (syncingActive13) {
+      return;
+    }
+    setSyncingActive13(true);
+    try {
+      const res = await syncInventoryToActive13Models();
+      setBackupFeedback({
+        ok: true,
+        message: `13 aktif model eşitlendi: ${res.added} eklendi, ${res.removed} eski kaldırıldı, ${res.preserved} korundu.`,
+      });
+    } finally {
+      setSyncingActive13(false);
+    }
+  };
+
   return (
     <div className="space-y-3.5">
       {/* Aktif Danışman */}
@@ -171,20 +161,14 @@ export function SettingsView() {
               </button>
             );
           })}
-
-          <button
-            type="button"
-            onClick={() => {
-              setNewStaffName('');
-              setIsAddStaffOpen(true);
-            }}
-            className="min-h-[42px] px-3.5 rounded-2xl text-xs font-extrabold border border-dashed border-[#1428A0]/40 dark:border-blue-400/40 bg-[#E8ECFA]/60 dark:bg-blue-500/10 text-[#1428A0] dark:text-blue-300 inline-flex items-center justify-center gap-1.5 shrink-0 active:scale-95 transition-transform"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Yeni</span>
-          </button>
         </div>
       </section>
+
+      {/* Model Linkleri (Teknosa Ürün Bağlama) */}
+      <ModelLinksSection
+        focusRequested={focusSection === 'model-links'}
+        onClearFocus={onClearFocusSection}
+      />
 
       {/* 2 Cihaz Canlı Senkronizasyon (Salt Okunur Durum) */}
       <section className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 p-4 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] space-y-3">
@@ -363,10 +347,10 @@ export function SettingsView() {
             )}
             <div className="text-left">
               <p className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-                Barkod Bip Sesi
+                İşlem Bip Sesi
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {soundEnabled ? 'Okutma ve stok işlemlerinde ses açık' : 'Ses kapalı'}
+                {soundEnabled ? 'Stok işlemlerinde onay sesi açık' : 'Ses kapalı'}
               </p>
             </div>
           </div>
@@ -426,6 +410,16 @@ export function SettingsView() {
           </p>
         )}
 
+        <button
+          type="button"
+          disabled={syncingActive13}
+          onClick={() => void handleSyncActive13()}
+          className="w-full min-h-[44px] rounded-2xl border border-[#1428A0]/25 dark:border-blue-500/35 bg-[#E8ECFA]/70 dark:bg-blue-500/15 text-[#1428A0] dark:text-blue-300 text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform disabled:opacity-50"
+        >
+          <RefreshCw className={`w-4 h-4 ${syncingActive13 ? 'animate-spin' : ''}`} />
+          <span>{syncingActive13 ? 'Eşitleniyor...' : '13 Aktif Modele Eşitle'}</span>
+        </button>
+
         {!confirmReset ? (
           <button
             type="button"
@@ -461,82 +455,6 @@ export function SettingsView() {
           </div>
         )}
       </section>
-
-      {/* Yeni Danışman Ekle Penceresi */}
-      {isAddStaffOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Yeni danışman ekle"
-          onClick={() => setIsAddStaffOpen(false)}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 animate-sheet-up"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <span className="w-9 h-9 rounded-2xl bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 flex items-center justify-center shrink-0">
-                  <UserPlus className="w-4 h-4" />
-                </span>
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-50">
-                  Yeni Danışman Ekle
-                </h3>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsAddStaffOpen(false)}
-                aria-label="Kapat"
-                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-500 dark:text-slate-400 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateStaff} className="mt-4 space-y-3.5">
-              <div>
-                <label
-                  htmlFor="new-staff-name-input"
-                  className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5"
-                >
-                  İsim
-                </label>
-                <input
-                  id="new-staff-name-input"
-                  ref={newStaffInputRef}
-                  type="text"
-                  required
-                  maxLength={32}
-                  value={newStaffName}
-                  onChange={(e) => setNewStaffName(e.target.value)}
-                  placeholder="Örn: Deniz"
-                  className="w-full min-h-[44px] px-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1428A0]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAddStaffOpen(false)}
-                  className="min-h-[44px] rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-xs font-extrabold"
-                >
-                  Vazgeç
-                </button>
-                <button
-                  type="submit"
-                  disabled={!newStaffName.trim()}
-                  className="min-h-[44px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Ekle</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

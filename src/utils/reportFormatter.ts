@@ -2,6 +2,7 @@ import type { StockMovement, StockVariant } from '../types/inventory';
 import { canonicalizeModelName, canonicalizeStorage } from '../data/samsungCatalog';
 import { normalizeTurkish } from './colors';
 import { formatTryPrice } from './priceUtils';
+import type { PeriodSalesAnalytics } from './salesReportAnalytics';
 
 function formatTrDateTime(date: Date): string {
   return date.toLocaleString('tr-TR', {
@@ -223,4 +224,147 @@ export function formatDailySalesReport(
   }
 
   return lines.join('\n');
+}
+
+function escapeCsvCell(raw: string): string {
+  const safeFormula = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const cleaned = safeFormula.replace(/[\r\n]+/g, ' ').trim();
+  if (/[;"\n]/.test(cleaned)) {
+    return `"${cleaned.replace(/"/g, '""')}"`;
+  }
+  return cleaned;
+}
+
+/**
+ * Seçili dönem ve seri bazlı satış analizini WhatsApp paylaşımına uygun metin olarak üretir.
+ */
+export function formatPeriodSalesReport(
+  analytics: PeriodSalesAnalytics,
+  options: {
+    startDateLabel: string;
+    endDateLabel: string;
+    staffFilter?: string;
+    seriesFilter?: string;
+  }
+): string {
+  const periodLabel =
+    options.startDateLabel === options.endDateLabel
+      ? options.startDateLabel
+      : `${options.startDateLabel} – ${options.endDateLabel}`;
+
+  const lines: string[] = [
+    '📊 *Samsung Standı Dönem Satış Raporu*',
+    `📅 ${sanitizeWhatsAppText(periodLabel)}`,
+  ];
+
+  const filterParts: string[] = [];
+  if (
+    options.staffFilter &&
+    options.staffFilter !== 'Tümü' &&
+    options.staffFilter !== 'Tüm Danışmanlar'
+  ) {
+    filterParts.push(`Danışman: ${sanitizeWhatsAppText(options.staffFilter)}`);
+  }
+  if (options.seriesFilter && options.seriesFilter !== 'Tümü') {
+    filterParts.push(`Seri: ${sanitizeWhatsAppText(options.seriesFilter)}`);
+  }
+  if (filterParts.length > 0) {
+    lines.push(`🔎 ${filterParts.join(' • ')}`);
+  }
+
+  lines.push(
+    `✅ Net Satış: *${analytics.netSold} adet* (Günlük Ort: ${analytics.dailyAverage})`
+  );
+  if (analytics.returnedCount > 0) {
+    lines.push(`↩️ İade: ${analytics.returnedCount} adet (Brüt: ${analytics.grossSold})`);
+  }
+  if (analytics.transferredCount > 0) {
+    lines.push(`🚚 Mağaza Sevki (Satış Hariç): ${analytics.transferredCount} adet`);
+  }
+
+  if (analytics.staffBreakdown.length > 0) {
+    lines.push('', '*Danışman Dağılımı:*');
+    for (const s of analytics.staffBreakdown) {
+      lines.push(`• ${sanitizeWhatsAppText(s.staffName)}: *${s.netSold} adet*`);
+    }
+  }
+
+  if (analytics.seriesBreakdown.length > 0) {
+    lines.push('', '*Seri Bazlı Dağılım:*');
+    for (const item of analytics.seriesBreakdown) {
+      lines.push(`• *${item.series}*: ${item.netSold} adet (%${item.sharePercent})`);
+      for (const m of item.models) {
+        lines.push(`   - ${sanitizeWhatsAppText(m.model)}: ${m.netSold}`);
+      }
+    }
+  } else {
+    lines.push('', 'Seçili tarih aralığında net satış kaydı bulunmuyor.');
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Seçili dönem ve seri satış analizini Türkçe Excel uyumlu (UTF-8 BOM + `;`) CSV olarak üretir.
+ */
+export function formatPeriodSalesCsv(
+  analytics: PeriodSalesAnalytics,
+  options: { startDateLabel: string; endDateLabel: string }
+): string {
+  const periodLabel =
+    options.startDateLabel === options.endDateLabel
+      ? options.startDateLabel
+      : `${options.startDateLabel} - ${options.endDateLabel}`;
+
+  const rows: string[] = ['Dönem;Seri;Model;Net Satış (Adet);Seri Payı (%)'];
+
+  for (const s of analytics.seriesBreakdown) {
+    if (s.models.length > 0) {
+      for (const m of s.models) {
+        rows.push(
+          [
+            escapeCsvCell(periodLabel),
+            escapeCsvCell(s.series),
+            escapeCsvCell(m.model),
+            String(m.netSold),
+            String(s.sharePercent).replace('.', ','),
+          ].join(';')
+        );
+      }
+    } else {
+      rows.push(
+        [
+          escapeCsvCell(periodLabel),
+          escapeCsvCell(s.series),
+          '-',
+          String(s.netSold),
+          String(s.sharePercent).replace('.', ','),
+        ].join(';')
+      );
+    }
+  }
+
+  rows.push(
+    [
+      escapeCsvCell(periodLabel),
+      'TOPLAM',
+      'Net Satış',
+      String(analytics.netSold),
+      analytics.netSold > 0 ? '100' : '0',
+    ].join(';')
+  );
+
+  if (analytics.transferredCount > 0) {
+    rows.push(
+      [
+        escapeCsvCell(periodLabel),
+        'BİLGİ',
+        'Mağaza Sevki (Satış Hariç)',
+        String(analytics.transferredCount),
+        '0',
+      ].join(';')
+    );
+  }
+
+  return `\uFEFF${rows.join('\r\n')}`;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTeknosaSearchUrl,
+  formatPriceFreshness,
   formatTryPrice,
   parsePriceListText,
   parseTryPriceInput,
@@ -31,6 +32,9 @@ describe('priceUtils', () => {
     expect(buildTeknosaSearchUrl('Samsung Galaxy A56 5G')).toBe(
       'https://www.teknosa.com/arama/?s=Samsung%20Galaxy%20A56%205G'
     );
+    expect(buildTeknosaSearchUrl('Galaxy S26 Ultra', '256 GB', 'Açık Mavi')).toBe(
+      'https://www.teknosa.com/arama/?s=Samsung%20Galaxy%20S26%20Ultra%20256%20GB%20A%C3%A7%C4%B1k%20Mavi'
+    );
 
     expect(sanitizeTeknosaUrl('https://www.teknosa.com/samsung-galaxy-s26-p-12345')).toBe(
       'https://www.teknosa.com/samsung-galaxy-s26-p-12345'
@@ -58,5 +62,29 @@ describe('priceUtils', () => {
       expect.objectContaining({ model: 'Galaxy S26', storage: undefined, price: 54999 }),
       expect.objectContaining({ model: 'Galaxy S26+', storage: '256 GB', price: 64999 }),
     ]);
+  });
+
+  it('formats price freshness labels and flags stale prices older than 3 days', () => {
+    expect(formatPriceFreshness(undefined)).toBeNull();
+    expect(formatPriceFreshness('')).toBeNull();
+    expect(formatPriceFreshness('not-a-date')).toBeNull();
+
+    const now = new Date();
+    const todayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 30, 0).toISOString();
+    const todayRes = formatPriceFreshness(todayIso);
+    expect(todayRes).not.toBeNull();
+    expect(todayRes?.isStale).toBe(false);
+    expect(todayRes?.label).toMatch(/^Bugün /);
+
+    const twoDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 14, 15, 0).toISOString();
+    const twoDaysRes = formatPriceFreshness(twoDaysAgo);
+    expect(twoDaysRes).not.toBeNull();
+    expect(twoDaysRes?.isStale).toBe(false);
+
+    const fiveDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 5, 11, 0, 0).toISOString();
+    expect(formatPriceFreshness(fiveDaysAgo)).toEqual({
+      label: '5 gün önce — doğrulayın',
+      isStale: true,
+    });
   });
 });

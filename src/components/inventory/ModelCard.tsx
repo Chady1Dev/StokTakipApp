@@ -1,7 +1,25 @@
-import { useMemo, useState } from 'react';
-import { Barcode, ChevronDown, Minus, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  Link2,
+  Minus,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { SeriesName, StockVariant } from '../../types/inventory';
-import { formatTryPrice } from '../../utils/priceUtils';
+import { useInventory } from '../../store/InventoryContext';
+import { CRITICAL_STOCK_THRESHOLD } from '../../data/seedData';
+import {
+  buildTeknosaSearchUrl,
+  formatPriceFreshness,
+  formatTryPrice,
+  parseTryPriceInput,
+  sanitizeTeknosaUrl,
+} from '../../utils/priceUtils';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 export interface ModelCardProps {
@@ -10,9 +28,9 @@ export interface ModelCardProps {
   variants: StockVariant[];
   forceExpanded?: boolean;
   onSelectVariant: (variant: StockVariant) => void;
-  onOpenBindScanner: (variant: StockVariant) => void;
   onRequestAdjust: (variant: StockVariant, delta: -1 | 1) => void;
   onRequestDeleteModel: (model: string, variantCount: number, totalUnits: number) => void;
+  onOpenModelLinks?: () => void;
 }
 
 function parseStorageToGb(storage: string): number {
@@ -39,14 +57,48 @@ export function ModelCard({
   variants,
   forceExpanded = false,
   onSelectVariant,
-  onOpenBindScanner,
   onRequestAdjust,
   onRequestDeleteModel,
+  onOpenModelLinks,
 }: ModelCardProps) {
+  const { batchUpdatePrices } = useInventory();
   const [isExpanded, setIsExpanded] = useState(false);
   const [selectedStorage, setSelectedStorage] = useState<string>('Tümü');
+  const [confirmVariantId, setConfirmVariantId] = useState<string | null>(null);
+  const [inlinePriceInput, setInlinePriceInput] = useState('');
+  const [inlinePriceFeedback, setInlinePriceFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [isSavingInlinePrice, setIsSavingInlinePrice] = useState(false);
 
   const effectiveExpanded = forceExpanded || isExpanded;
+
+  const confirmVariant = useMemo(() => {
+    if (!confirmVariantId) {
+      return null;
+    }
+    return variants.find((v) => v.id === confirmVariantId) ?? null;
+  }, [confirmVariantId, variants]);
+
+  useEffect(() => {
+    if (confirmVariantId && !confirmVariant) {
+      setConfirmVariantId(null);
+    }
+  }, [confirmVariantId, confirmVariant]);
+
+  useEffect(() => {
+    if (!confirmVariant) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSavingInlinePrice) {
+        setConfirmVariantId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmVariant, isSavingInlinePrice]);
 
   const storageTabs = useMemo(() => {
     const counts = new Map<string, number>();
@@ -125,22 +177,60 @@ export function ModelCard({
   );
 
   const hasOutOfStock = variants.some((v) => v.quantity === 0);
-  const hasLowStock = variants.some((v) => v.quantity > 0 && v.quantity <= v.minStock);
+  const hasLowStock = variants.some(
+    (v) => v.quantity > 0 && v.quantity <= Math.max(CRITICAL_STOCK_THRESHOLD, v.minStock)
+  );
 
-  const priceSummaryLabel = useMemo(() => {
-    const prices = variants
-      .map((v) => v.teknosaPrice)
-      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0);
-    if (prices.length === 0) {
-      return '';
+  const handleOpenVariantLinkConfirm = (variant: StockVariant) => {
+    setInlinePriceInput(
+      variant.teknosaPrice !== undefined && variant.teknosaPrice > 0
+        ? new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(
+            variant.teknosaPrice
+          )
+        : ''
+    );
+    setInlinePriceFeedback(null);
+    setConfirmVariantId(variant.id);
+  };
+
+  const handleSaveVariantInlinePrice = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!confirmVariant || isSavingInlinePrice) {
+      return;
     }
-    const minPrice = Math.min(...prices);
-    const maxPrice = Math.max(...prices);
-    if (minPrice === maxPrice) {
-      return ` • ${formatTryPrice(minPrice)}`;
+    const parsed = parseTryPriceInput(inlinePriceInput);
+    if (parsed === null) {
+      setInlinePriceFeedback({
+        ok: false,
+        message: 'Geçerli bir TL fiyatı girin (ör. 89.999).',
+      });
+      return;
     }
-    return ` • ${formatTryPrice(minPrice)}'dan`;
-  }, [variants]);
+
+    setIsSavingInlinePrice(true);
+    setInlinePriceFeedback(null);
+    try {
+      const res = await batchUpdatePrices([
+        {
+          variantId: confirmVariant.id,
+          teknosaPrice: parsed,
+        },
+      ]);
+      if (res.cloudError) {
+        setInlinePriceFeedback({
+          ok: false,
+          message: res.cloudError,
+        });
+        return;
+      }
+      setInlinePriceFeedback({
+        ok: true,
+        message: `${confirmVariant.colorName} ${confirmVariant.storage} fiyatı güncellendi: ${formatTryPrice(parsed)}`,
+      });
+    } finally {
+      setIsSavingInlinePrice(false);
+    }
+  };
 
   const handleAdjustClick = (variant: StockVariant, delta: -1 | 1) => {
     if (delta < 0 && variant.quantity === 0) {
@@ -149,9 +239,18 @@ export function ModelCard({
     onRequestAdjust(variant, delta);
   };
 
+  const confirmSavedUrl = confirmVariant ? sanitizeTeknosaUrl(confirmVariant.teknosaUrl) : undefined;
+  const confirmTargetUrl = confirmVariant
+    ? confirmSavedUrl ??
+      buildTeknosaSearchUrl(confirmVariant.model, confirmVariant.storage, confirmVariant.colorName)
+    : '';
+  const confirmFreshness = confirmVariant
+    ? formatPriceFreshness(confirmVariant.priceUpdatedAt)
+    : null;
+
   return (
     <section className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden">
-      {/* Model Akordiyon Başlığı */}
+      {/* Model Akordiyon Başlığı (Fiyat akordeon açılmadan gösterilmez) */}
       <button
         type="button"
         aria-expanded={effectiveExpanded}
@@ -178,7 +277,7 @@ export function ModelCard({
             {model}
           </h2>
           <p className="mt-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-            {distinctColorsCount} renk • {variants.length} seçenek{priceSummaryLabel}
+            {distinctColorsCount} renk • {variants.length} seçenek
           </p>
         </div>
 
@@ -257,44 +356,50 @@ export function ModelCard({
                 <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
                   {colorGroup.variants.map((variant) => {
                     const isZero = variant.quantity === 0;
-                    const isLow = variant.quantity > 0 && variant.quantity <= variant.minStock;
+                    const isLow =
+                      variant.quantity > 0 &&
+                      variant.quantity <= Math.max(CRITICAL_STOCK_THRESHOLD, variant.minStock);
+                    const hasPositivePrice =
+                      variant.teknosaPrice !== undefined && variant.teknosaPrice > 0;
+                    const hasLinkedUrl = Boolean(sanitizeTeknosaUrl(variant.teknosaUrl));
 
                     return (
                       <div
                         key={variant.id}
-                        className="px-3 py-2 flex items-center justify-between gap-2 min-w-0 hover:bg-white/70 dark:hover:bg-slate-800/40 transition-colors"
+                        className="px-3 py-2 flex items-center justify-between gap-1.5 min-w-0 hover:bg-white/70 dark:hover:bg-slate-800/40 transition-colors"
                       >
-                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
                           <button
                             type="button"
                             onClick={() => onSelectVariant(variant)}
-                            className="flex items-center gap-2 flex-1 min-w-0 min-h-[42px] text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1428A0]"
+                            className="flex items-center gap-1.5 min-w-0 min-h-[42px] text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1428A0]"
                           >
                             <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#131A2A] text-slate-800 dark:text-slate-100 text-xs font-extrabold border border-slate-200/80 dark:border-slate-700 shrink-0 tabular-nums">
                               {variant.storage}
                             </span>
-
-                            {variant.teknosaPrice !== undefined && variant.teknosaPrice > 0 && (
-                              <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold border border-emerald-200/70 dark:border-emerald-500/30 shrink-0 tabular-nums">
-                                {formatTryPrice(variant.teknosaPrice)}
-                              </span>
-                            )}
-
-                            {variant.barcodes.length > 0 && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-white/80 dark:bg-[#131A2A] text-slate-500 dark:text-slate-400 text-[10px] font-semibold border border-slate-200/60 dark:border-slate-700/60 shrink-0">
-                                <Barcode className="w-3 h-3" />
-                                <span>EAN</span>
-                              </span>
-                            )}
                           </button>
 
-                          {variant.barcodes.length === 0 && (
+                          {!isZero && hasPositivePrice && (
                             <button
                               type="button"
-                              onClick={() => onOpenBindScanner(variant)}
-                              className="min-h-[38px] px-2.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-bold shrink-0 active:scale-95 transition-transform"
+                              onClick={() => handleOpenVariantLinkConfirm(variant)}
+                              aria-label={`${variant.storage} ${variant.colorName} Teknosa fiyatı ${formatTryPrice(variant.teknosaPrice!)} — linki aç`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-300/90 dark:border-emerald-500/35 bg-emerald-50/90 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 text-[11px] font-extrabold tabular-nums shrink-0 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 active:scale-95 transition"
                             >
-                              Barkod ekle
+                              <span>{formatTryPrice(variant.teknosaPrice!)}</span>
+                              <ExternalLink className="w-2.5 h-2.5 opacity-80" />
+                            </button>
+                          )}
+
+                          {!isZero && !hasPositivePrice && hasLinkedUrl && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenVariantLinkConfirm(variant)}
+                              aria-label={`${variant.storage} ${variant.colorName} Teknosa linkini aç`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-orange-200/90 dark:border-orange-500/35 bg-orange-50/90 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[10px] font-extrabold shrink-0 hover:bg-orange-100 dark:hover:bg-orange-500/25 active:scale-95 transition"
+                            >
+                              <span>Teknosa</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
                             </button>
                           )}
                         </div>
@@ -357,6 +462,176 @@ export function ModelCard({
               <Trash2 className="w-3 h-3" />
               <span>Modeli Kaldır</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Varyant Bazlı Teknosa Linki Açma ve Hızlı Fiyat Güncelleme Diyaloğu */}
+      {confirmVariant && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Teknosa linki açma onayı"
+          onClick={() => {
+            if (!isSavingInlinePrice) {
+              setConfirmVariantId(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-3.5 animate-sheet-up"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Teknosa Ürün Linki</span>
+              </span>
+
+              <button
+                type="button"
+                disabled={isSavingInlinePrice}
+                onClick={() => setConfirmVariantId(null)}
+                aria-label="Kapat"
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-500 dark:text-slate-400 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-50">
+                Teknosa linki açılsın mı?
+              </h3>
+              <div className="mt-1.5 flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                <span
+                  className="w-3.5 h-3.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                  style={{ backgroundColor: confirmVariant.colorHex }}
+                />
+                <span>
+                  {confirmVariant.model} • {confirmVariant.storage} • {confirmVariant.colorName}
+                </span>
+              </div>
+            </div>
+
+            {confirmVariant.teknosaPrice !== undefined && confirmVariant.teknosaPrice > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 px-3 py-2">
+                <span className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
+                  Kayıtlı Fiyat: {formatTryPrice(confirmVariant.teknosaPrice)}
+                </span>
+                {confirmFreshness && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      confirmFreshness.isStale
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                        : 'bg-white dark:bg-[#131A2A] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {confirmFreshness.isStale && <AlertTriangle className="w-3 h-3" />}
+                    <span>{confirmFreshness.label}</span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200/80 dark:border-slate-700 p-3 space-y-1">
+              {!confirmSavedUrl && (
+                <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                  Özel ürün linki bağlı değil — Teknosa araması açılacak
+                </p>
+              )}
+              <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 break-all">
+                {confirmTargetUrl}
+              </p>
+            </div>
+
+            {!confirmSavedUrl && onOpenModelLinks && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmVariantId(null);
+                  onOpenModelLinks();
+                }}
+                className="w-full min-h-[38px] rounded-xl bg-slate-100 dark:bg-[#1B2438] text-[#1428A0] dark:text-blue-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Model Linkleri&apos;nden Bağla</span>
+              </button>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isSavingInlinePrice}
+                onClick={() => setConfirmVariantId(null)}
+                className="min-h-[44px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-sm font-extrabold"
+              >
+                Vazgeç
+              </button>
+
+              <a
+                href={confirmTargetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setConfirmVariantId(null)}
+                className="min-h-[44px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+              >
+                <span>Linki Aç</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            </div>
+
+            {/* Bu Rengin Fiyatını Hızlı Güncelle */}
+            <form
+              onSubmit={(e) => void handleSaveVariantInlinePrice(e)}
+              className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-2"
+            >
+              <label
+                htmlFor={`inline-price-${confirmVariant.id}`}
+                className="block text-[11px] font-bold text-slate-600 dark:text-slate-300"
+              >
+                Bu rengin fiyatını güncelle (₺)
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-extrabold text-slate-400">
+                    ₺
+                  </span>
+                  <input
+                    id={`inline-price-${confirmVariant.id}`}
+                    type="text"
+                    inputMode="numeric"
+                    value={inlinePriceInput}
+                    onChange={(e) => {
+                      setInlinePriceInput(e.target.value);
+                      setInlinePriceFeedback(null);
+                    }}
+                    placeholder="Örn: 89.999"
+                    className="w-full min-h-[40px] pl-7 pr-3 rounded-xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-extrabold tabular-nums text-slate-900 dark:text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSavingInlinePrice}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold shrink-0 disabled:opacity-50"
+                >
+                  {isSavingInlinePrice ? 'Kaydediliyor...' : 'Kaydet'}
+                </button>
+              </div>
+              {inlinePriceFeedback && (
+                <p
+                  className={`text-[11px] font-bold flex items-center gap-1 ${
+                    inlinePriceFeedback.ok
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {inlinePriceFeedback.ok && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{inlinePriceFeedback.message}</span>
+                </p>
+              )}
+            </form>
           </div>
         </div>
       )}

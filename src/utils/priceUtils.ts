@@ -61,13 +61,67 @@ export function parseTryPriceInput(raw: string): number | null {
 /**
  * Teknosa arama sayfası URL'sini üretir (Samsung ön ekini gerektiğinde ekler).
  */
-export function buildTeknosaSearchUrl(model: string, storage?: string): string {
+export function buildTeknosaSearchUrl(
+  model: string,
+  storage?: string,
+  colorName?: string
+): string {
   const trimmedModel = model.trim();
   const baseQuery = /^samsung\b/i.test(trimmedModel)
     ? trimmedModel
     : `Samsung ${trimmedModel}`;
-  const fullQuery = storage?.trim() ? `${baseQuery} ${storage.trim()}` : baseQuery;
-  return `https://www.teknosa.com/arama/?s=${encodeURIComponent(fullQuery)}`;
+  const parts = [baseQuery];
+  if (storage?.trim()) {
+    parts.push(storage.trim());
+  }
+  if (colorName?.trim()) {
+    parts.push(colorName.trim());
+  }
+  return `https://www.teknosa.com/arama/?s=${encodeURIComponent(parts.join(' '))}`;
+}
+
+/**
+ * Fiyatın son güncellenme zamanını kısa Türkçe etikete çevirir.
+ * 3 günden eski fiyatlar `isStale: true` ile doğrulama uyarısı verir.
+ */
+export function formatPriceFreshness(
+  iso?: string
+): { label: string; isStale: boolean } | null {
+  if (!iso || !iso.trim()) {
+    return null;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const dayDiff = Math.round((todayStart.getTime() - targetStart.getTime()) / 86_400_000);
+
+  if (dayDiff <= 0) {
+    const timeStr = date.toLocaleTimeString('tr-TR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return { label: `Bugün ${timeStr}`, isStale: false };
+  }
+
+  if (dayDiff <= 3) {
+    const dateTimeStr = date.toLocaleString('tr-TR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return { label: dateTimeStr, isStale: false };
+  }
+
+  return {
+    label: `${dayDiff} gün önce — doğrulayın`,
+    isStale: true,
+  };
 }
 
 /**
