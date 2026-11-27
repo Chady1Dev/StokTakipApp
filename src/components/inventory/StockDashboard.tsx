@@ -63,6 +63,8 @@ export function StockDashboard({
     delta: -1 | 1;
   } | null>(null);
   const [deductType, setDeductType] = useState<'sale' | 'transfer'>('sale');
+  const [isBulkSale, setIsBulkSale] = useState(false);
+  const [saleQty, setSaleQty] = useState(2);
   const [transferQty, setTransferQty] = useState(1);
   const [transferNote, setTransferNote] = useState('');
   const [adjustError, setAdjustError] = useState<string | null>(null);
@@ -84,11 +86,18 @@ export function StockDashboard({
   useEffect(() => {
     if (pendingAdjust) {
       setDeductType('sale');
+      setIsBulkSale(false);
+      setSaleQty(2);
       setTransferQty(1);
       setTransferNote('');
       setAdjustError(null);
     }
   }, [pendingAdjust]);
+
+  useEffect(() => {
+    setIsBulkSale(false);
+    setSaleQty(2);
+  }, [deductType]);
 
   useEffect(() => {
     if (pendingAdjust && !variants.some((v) => v.id === pendingAdjust.variant.id)) {
@@ -130,6 +139,10 @@ export function StockDashboard({
     ? Math.max(1, Math.min(livePendingVariant.quantity, transferQty || 1))
     : 1;
 
+  const safeSaleQty = livePendingVariant
+    ? Math.max(1, Math.min(livePendingVariant.quantity, saleQty || 1))
+    : 1;
+
   const handleConfirmAdjust = async () => {
     if (!pendingAdjust || !livePendingVariant || isConfirmingAdjust) {
       return;
@@ -144,14 +157,19 @@ export function StockDashboard({
     try {
       const saved =
         pendingAdjust.delta < 0
-          ? await adjustStock(
-              livePendingVariant.id,
-              deductType === 'sale' ? -1 : -safeTransferQty,
-              deductType,
-              deductType === 'transfer' && transferNote.trim()
-                ? { note: transferNote.trim() }
-                : undefined
-            )
+          ? deductType === 'sale'
+            ? await adjustStock(
+                livePendingVariant.id,
+                isBulkSale ? -safeSaleQty : -1,
+                'sale',
+                isBulkSale ? { note: 'Toplu satış' } : undefined
+              )
+            : await adjustStock(
+                livePendingVariant.id,
+                -safeTransferQty,
+                'transfer',
+                transferNote.trim() ? { note: transferNote.trim() } : undefined
+              )
           : await adjustStock(livePendingVariant.id, pendingAdjust.delta, 'restock');
 
       if (!saved) {
@@ -650,7 +668,9 @@ export function StockDashboard({
                         (pendingAdjust.delta < 0
                           ? deductType === 'transfer'
                             ? -safeTransferQty
-                            : -1
+                            : isBulkSale
+                              ? -safeSaleQty
+                              : -1
                           : pendingAdjust.delta)
                     )}{' '}
                     adet
@@ -658,6 +678,88 @@ export function StockDashboard({
                 </span>
               </div>
             </div>
+
+            {/* Toplu Satış Adet Seçici */}
+            {pendingAdjust.delta < 0 && deductType === 'sale' && isBulkSale && (
+              <div className="mt-3 space-y-2.5 rounded-2xl bg-rose-50/70 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/25 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-rose-900 dark:text-rose-200">
+                    Toplu Satış Adedi
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isConfirmingAdjust}
+                    onClick={() => setIsBulkSale(false)}
+                    className="text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:underline disabled:opacity-50"
+                  >
+                    Tekli (-1)
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {[2, 3, 5, 10]
+                      .filter((chip) => chip <= livePendingVariant.quantity)
+                      .map((chip) => {
+                        const active = safeSaleQty === chip;
+                        return (
+                          <button
+                            key={chip}
+                            type="button"
+                            disabled={isConfirmingAdjust}
+                            onClick={() => setSaleQty(chip)}
+                            className={`min-w-[34px] h-8 px-2 rounded-lg text-xs font-extrabold tabular-nums transition-colors ${
+                              active
+                                ? 'bg-rose-600 text-white shadow-xs'
+                                : 'bg-white dark:bg-[#131A2A] text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
+                            }`}
+                          >
+                            {chip}
+                          </button>
+                        );
+                      })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isConfirmingAdjust || safeSaleQty <= 1}
+                      onClick={() => setSaleQty((q) => Math.max(1, q - 1))}
+                      aria-label="Toplu satış adedini azalt"
+                      className="w-9 h-9 rounded-xl bg-white dark:bg-[#131A2A] border border-rose-200 dark:border-rose-500/30 flex items-center justify-center disabled:opacity-40"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, livePendingVariant.quantity)}
+                      inputMode="numeric"
+                      aria-label="Toplu satış adedi"
+                      value={safeSaleQty}
+                      onChange={(e) => {
+                        const val = sanitizeNonNegativeInt(e.target.value, 1);
+                        setSaleQty(
+                          Math.max(1, Math.min(livePendingVariant.quantity, val || 1))
+                        );
+                      }}
+                      className="w-14 h-9 rounded-xl bg-white dark:bg-[#131A2A] border border-rose-200 dark:border-rose-500/30 text-center text-sm font-extrabold tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={isConfirmingAdjust || safeSaleQty >= livePendingVariant.quantity}
+                      onClick={() =>
+                        setSaleQty((q) => Math.min(livePendingVariant.quantity, q + 1))
+                      }
+                      aria-label="Toplu satış adedini artır"
+                      className="w-9 h-9 rounded-xl bg-white dark:bg-[#131A2A] border border-rose-200 dark:border-rose-500/30 flex items-center justify-center disabled:opacity-40"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Sevk Adet ve Hedef Mağaza Notu */}
             {pendingAdjust.delta < 0 && deductType === 'transfer' && (
@@ -733,35 +835,73 @@ export function StockDashboard({
             )}
 
             {/* Onay / Vazgeç Butonları */}
-            <div className="mt-4 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={isConfirmingAdjust}
-                onClick={() => setPendingAdjust(null)}
-                className="min-h-[46px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-sm font-extrabold active:scale-[0.98] transition-transform"
-              >
-                Vazgeç
-              </button>
+            {pendingAdjust.delta < 0 && deductType === 'sale' && !isBulkSale ? (
+              <div className="mt-4 space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isConfirmingAdjust}
+                    onClick={() => void handleConfirmAdjust()}
+                    className="min-h-[46px] px-3 rounded-2xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600 text-white text-sm font-extrabold shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50"
+                  >
+                    Satış · Stok Düş (-1)
+                  </button>
 
-              <button
-                type="button"
-                disabled={isConfirmingAdjust}
-                onClick={() => void handleConfirmAdjust()}
-                className={`min-h-[46px] px-4 rounded-2xl text-white text-sm font-extrabold shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50 ${
-                  pendingAdjust.delta < 0
+                  <button
+                    type="button"
+                    disabled={isConfirmingAdjust || livePendingVariant.quantity < 2}
+                    onClick={() => {
+                      setSaleQty((q) =>
+                        Math.min(livePendingVariant.quantity, Math.max(2, q))
+                      );
+                      setIsBulkSale(true);
+                    }}
+                    className="min-h-[46px] px-3 rounded-2xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-sm font-extrabold active:scale-[0.98] transition-transform disabled:opacity-40"
+                  >
+                    Toplu Satış
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isConfirmingAdjust}
+                  onClick={() => setPendingAdjust(null)}
+                  className="w-full min-h-[44px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-sm font-extrabold active:scale-[0.98] transition-transform"
+                >
+                  Vazgeç
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={isConfirmingAdjust}
+                  onClick={() => setPendingAdjust(null)}
+                  className="min-h-[46px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-sm font-extrabold active:scale-[0.98] transition-transform"
+                >
+                  Vazgeç
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isConfirmingAdjust}
+                  onClick={() => void handleConfirmAdjust()}
+                  className={`min-h-[46px] px-4 rounded-2xl text-white text-sm font-extrabold shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50 ${
+                    pendingAdjust.delta < 0
+                      ? deductType === 'transfer'
+                        ? 'bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600'
+                        : 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600'
+                      : 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600'
+                  }`}
+                >
+                  {pendingAdjust.delta < 0
                     ? deductType === 'transfer'
-                      ? 'bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600'
-                      : 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600'
-                    : 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600'
-                }`}
-              >
-                {pendingAdjust.delta < 0
-                  ? deductType === 'transfer'
-                    ? `Sevk · Stok Düş (-${safeTransferQty})`
-                    : 'Satış · Stok Düş (-1)'
-                  : 'Stok Arttır (+1)'}
-              </button>
-            </div>
+                      ? `Sevk · Stok Düş (-${safeTransferQty})`
+                      : `Toplu Satışı Onayla (-${safeSaleQty})`
+                    : 'Stok Arttır (+1)'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
