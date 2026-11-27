@@ -39,35 +39,20 @@ function normalizeStorage(raw: string): string {
 }
 
 export function normalizeModelName(rawModel: string): string {
-  let text = rawModel
+  const stripped = rawModel
     .replace(/^(?:samsung\s+)?(?:galaxy\s+)?/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // S 26 FE -> S26 FE, S26 + -> S26+, A 56 -> A56, M 52 -> M52
-  text = text
-    .replace(/^([samSAM])\s+(\d+)/, (_, letter: string, num: string) => `${letter.toUpperCase()}${num}`)
-    .replace(/\s*\+\s*/g, '+')
-    .replace(/\bplus\b/gi, '+')
-    .replace(/\s*\+/g, '+')
-    .replace(/\bfe\b/gi, 'FE')
-    .replace(/\bultra\b/gi, 'Ultra')
-    .replace(/\bnote\b/gi, 'Note')
-    .replace(/\bedge\b/gi, 'Edge')
-    .replace(/\blte\b/gi, 'LTE')
-    .replace(/\b4g\b/gi, '4G')
-    .replace(/\b5g\b/gi, '5G')
-    .replace(/\bz\s*fold\s*(\d+)/gi, (_, n: string) => `Z Fold${n}`)
-    .replace(/\bz\s*flip\s*(\d+)/gi, (_, n: string) => `Z Flip${n}`);
-
-  text = text.replace(/^([a-z])/, (m) => m.toUpperCase());
-
-  if (!text) {
+  if (!stripped) {
     return 'Galaxy Model';
   }
 
-  const candidate = text.startsWith('Galaxy ') ? text : `Galaxy ${text}`;
-  return canonicalizeModelName(candidate) || candidate;
+  const canonical = canonicalizeModelName(rawModel);
+  if (!canonical) {
+    return 'Galaxy Model';
+  }
+  return /^galaxy\s+/i.test(canonical) ? canonical : `Galaxy ${canonical}`;
 }
 
 function looksLikeModelLine(text: string): boolean {

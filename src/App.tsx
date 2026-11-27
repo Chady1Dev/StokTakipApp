@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Loader2, Smartphone } from 'lucide-react';
+import { AlertTriangle, Loader2, Smartphone, X } from 'lucide-react';
 import { InventoryProvider, useInventory } from './store/InventoryContext';
 import type { StockVariant } from './types/inventory';
 import { LoginScreen } from './components/auth/LoginScreen';
@@ -11,15 +11,21 @@ import { VariantDetailSheet } from './components/inventory/VariantDetailSheet';
 import { AddVariantSheet } from './components/inventory/AddVariantSheet';
 import { PriceUpdateSheet } from './components/inventory/PriceUpdateSheet';
 import { MovementsView } from './components/history/MovementsView';
+import { TargetsView } from './components/targets/TargetsView';
 import { ReportsView } from './components/reports/ReportsView';
 import { SettingsView } from './components/settings/SettingsView';
-import { ScannerModal } from './components/scanner/ScannerModal';
 
 function AppShell() {
-  const { cloudConfig, authUser, authLoading, signInWithCredentials } = useInventory();
+  const {
+    cloudConfig,
+    authUser,
+    authLoading,
+    syncStatus,
+    dismissSyncError,
+    signInWithCredentials,
+  } = useInventory();
   const [activeTab, setActiveTab] = useState<NavTab>('stock');
-  const [scannerOpen, setScannerOpen] = useState(false);
-  const [bindTargetVariant, setBindTargetVariant] = useState<StockVariant | null>(null);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<'model-links' | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<StockVariant | null>(null);
   const [addVariantOpen, setAddVariantOpen] = useState(false);
   const [priceSheetOpen, setPriceSheetOpen] = useState(false);
@@ -47,26 +53,44 @@ function AppShell() {
     );
   }
 
-  const handleOpenGeneralScanner = () => {
-    setBindTargetVariant(null);
-    setScannerOpen(true);
-  };
-
-  const handleOpenBindScanner = (variant: StockVariant) => {
-    setSelectedVariant(null);
-    setBindTargetVariant(variant);
-    setScannerOpen(true);
-  };
-
-  const handleCloseScanner = () => {
-    setScannerOpen(false);
-    setBindTargetVariant(null);
-  };
-
   return (
     <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 overflow-x-hidden">
       <div className="max-w-md mx-auto min-h-screen flex flex-col relative">
-        <Header onOpenSettingsTab={() => setActiveTab('settings')} />
+        <Header
+          onOpenSettingsTab={() => setActiveTab('settings')}
+          onSelectVariant={(variant) => setSelectedVariant(variant)}
+        />
+
+        {syncStatus.mode === 'cloud' && syncStatus.errorMessage && (
+          <div className="px-4 pt-2.5">
+            <div
+              role="alert"
+              className="rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-200 shadow-xs"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="font-bold leading-snug">{syncStatus.errorMessage}</p>
+                {activeTab !== 'settings' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="inline-flex items-center px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-extrabold active:scale-95 transition-transform"
+                  >
+                    Ayarlara Git
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={dismissSyncError}
+                aria-label="Senkronizasyon uyarısını kapat"
+                className="w-7 h-7 rounded-lg text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 flex items-center justify-center shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 px-4 pt-3 pb-28">
           {activeTab === 'stock' && (
@@ -74,35 +98,31 @@ function AppShell() {
               onSelectVariant={(variant) => setSelectedVariant(variant)}
               onOpenAddVariant={() => setAddVariantOpen(true)}
               onOpenPriceTracker={() => setPriceSheetOpen(true)}
-              onOpenBindScanner={handleOpenBindScanner}
+              onOpenModelLinks={() => {
+                setSettingsFocusSection('model-links');
+                setActiveTab('settings');
+              }}
             />
           )}
           {activeTab === 'movements' && <MovementsView />}
-          {activeTab === 'reports' && (
-            <ReportsView onOpenPriceTracker={() => setPriceSheetOpen(true)} />
+          {activeTab === 'targets' && <TargetsView />}
+          {activeTab === 'reports' && <ReportsView />}
+          {activeTab === 'settings' && (
+            <SettingsView
+              focusSection={settingsFocusSection}
+              onClearFocusSection={() => setSettingsFocusSection(null)}
+            />
           )}
-          {activeTab === 'settings' && <SettingsView />}
         </main>
 
         <UndoToast />
 
-        <BottomNav
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          onOpenScanner={handleOpenGeneralScanner}
-        />
+        <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
       </div>
-
-      <ScannerModal
-        isOpen={scannerOpen}
-        onClose={handleCloseScanner}
-        bindTargetVariant={bindTargetVariant}
-      />
 
       <VariantDetailSheet
         variant={selectedVariant}
         onClose={() => setSelectedVariant(null)}
-        onOpenBindScanner={handleOpenBindScanner}
       />
 
       <AddVariantSheet

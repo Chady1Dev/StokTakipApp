@@ -3,13 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { LoginScreen } from '../components/auth/LoginScreen';
 
-describe('Inventory & Barcode Scanner integration flows', () => {
+describe('Inventory & Sales Reporting integration flows', () => {
   beforeEach(() => {
     localStorage.clear();
     window.history.replaceState(null, '', '/');
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     localStorage.clear();
     window.history.replaceState(null, '', '/');
   });
@@ -19,8 +21,8 @@ describe('Inventory & Barcode Scanner integration flows', () => {
 
     expect(screen.getByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Galaxy S26' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Galaxy Z Fold7' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Galaxy A56 5G' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Galaxy Z Fold8' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Galaxy A57 5G' })).toBeInTheDocument();
 
     // S26 Ultra ara ve 512 GB sekmesine geç
     const searchInput = screen.getByLabelText('Stok ara');
@@ -86,132 +88,73 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     });
   });
 
-  it('filters inventory using Kritik and Tükendi chips', () => {
+  it('filters inventory using Kritik and Tükendi chips with global critical threshold = 5', async () => {
     render(<App />);
+
+    // 6 adetlik özel bir model ekle (5'in üstünde olduğu için Kritik'te görünmemeli)
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+    fireEvent.change(
+      within(addDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+      { target: { value: 'Galaxy Note 20 Ultra' } }
+    );
+    fireEvent.change(within(addDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'Siyah' },
+    });
+    const spinbuttons = within(addDialog).getAllByRole('spinbutton');
+    fireEvent.change(spinbuttons[0], { target: { value: '6' } });
+    fireEvent.click(within(addDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+    });
 
     const criticalChip = screen.getByRole('button', { name: /Kritik/i });
     fireEvent.click(criticalChip);
 
+    // 1..5 arası stoğa sahip tüm modeller Kritik altında görünmeli; >5 olanlar gizlenmeli
     expect(screen.getByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Galaxy Z Fold7' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Galaxy A56 5G' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Galaxy S26' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Galaxy Z Fold8' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Galaxy A57 5G' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Galaxy Note 20 Ultra' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Galaxy S26 Ultra 512 GB Siyah satış/i })
+    ).not.toBeInTheDocument();
 
     const outChip = screen.getByRole('button', { name: /Tükendi/i });
     fireEvent.click(outChip);
 
     expect(screen.getByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Galaxy Z Fold7' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Galaxy Z Fold8' })).not.toBeInTheDocument();
     expect(screen.getByText('Açık Mavi')).toBeInTheDocument();
   });
 
-  it('handles scanner demo flows: known EAN sale (-1), IMEI warning banner, and creating a new variant for unknown EAN', async () => {
+  it('renders 5-tab BottomNav including Hedefler and removes barcode/scanner/paste/note-import UI', async () => {
     render(<App />);
 
-    // BottomNav "Tara" FAB ile tarayıcıyı aç
-    const scanButton = screen.getByRole('button', { name: /Barkod veya IMEI tara/i });
-    fireEvent.click(scanButton);
-
-    const scannerDialog = screen.getByRole('dialog', { name: 'Barkod tarayıcı' });
-    expect(scannerDialog).toBeInTheDocument();
-
-    // Alt kontrol çubuğundaki "Test Kutusu Okut" açılır barını aç
-    const demoToggleBtn = screen.getByRole('button', {
-      name: /Test Kutusu Okut/i,
-      expanded: false,
-    });
-    fireEvent.click(demoToggleBtn);
-
-    // 1. Bilinen EAN (S26 Ultra 512GB Siyah) -> ScanResultSheet açılır ve -1 satış onaylanır
-    fireEvent.click(screen.getByRole('button', { name: /S26 Ultra 512GB Siyah/i }));
-
-    const resultSheet = await screen.findByRole('dialog', { name: 'Barkod eşleşme sonucu' });
-    expect(within(resultSheet).getByText('Galaxy S26 Ultra')).toBeInTheDocument();
-    expect(within(resultSheet).getByText('12 adet')).toBeInTheDocument();
-    expect(within(resultSheet).getByText('11 adet')).toBeInTheDocument();
-
-    fireEvent.click(
-      within(resultSheet).getByRole('button', { name: /Satışı Onayla \(-1\)/i })
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole('dialog', { name: 'Barkod eşleşme sonucu' })
-      ).not.toBeInTheDocument();
-    });
-    expect(await screen.findByText(/Kalan stok: 11/i)).toBeInTheDocument();
-
-    // 2. Örnek IMEI (15 Hane) -> ImeiWarningBanner görünür
-    fireEvent.click(screen.getByRole('button', { name: /Örnek IMEI \(15 Hane\)/i }));
-
-    const imeiAlert = await screen.findByRole('alert');
-    expect(
-      within(imeiAlert).getByRole('heading', { name: /IMEI barkodu okutuldu/i })
-    ).toBeInTheDocument();
-    expect(within(imeiAlert).getByText('354812091234567')).toBeInTheDocument();
-
-    // 3. Tanımsız EAN -> BindBarcodeSheet açılır -> Mevcut Ürüne Bağla akordiyon + renk/GB sıralama -> Yeni Ürün Oluştur
-    fireEvent.click(screen.getByRole('button', { name: /Yeni Kutu \(Tanımsız EAN\)/i }));
-
-    const bindDialog = await screen.findByRole('dialog', { name: 'Barkod bağlama' });
-
-    // Akordiyonlar varsayılan olarak kapalı olmalı
-    const feAccordionBtn = within(bindDialog).getByRole('button', { name: /Galaxy S26 FE/i });
-    expect(feAccordionBtn).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(feAccordionBtn);
-    expect(feAccordionBtn).toHaveAttribute('aria-expanded', 'true');
-
-    // Galaxy S26 FE içinde aynı renkler bir arada, düşük GB'tan yüksek GB'a sıralı olmalı
-    const feBindButtons = within(bindDialog).getAllByRole('button', {
-      name: /Galaxy S26 FE .* barkod bağla/i,
-    });
-    expect(feBindButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
-      'Galaxy S26 FE Açık Mavi 256 GB barkod bağla',
-      'Galaxy S26 FE Siyah 128 GB barkod bağla',
-      'Galaxy S26 FE Siyah 256 GB barkod bağla',
-      'Galaxy S26 FE Su Yeşili 128 GB barkod bağla',
-      'Galaxy S26 FE Su Yeşili 256 GB barkod bağla',
+    const nav = screen.getByRole('navigation', { name: 'Ana menü' });
+    const navButtons = within(nav).getAllByRole('button');
+    expect(navButtons.map((b) => b.textContent?.trim())).toEqual([
+      'Stok',
+      'Hareketler',
+      'Hedefler',
+      'Rapor',
+      'Ayarlar',
     ]);
+    expect(within(nav).queryByRole('button', { name: /Tara|Barkod/i })).not.toBeInTheDocument();
 
-    fireEvent.click(within(bindDialog).getByRole('button', { name: /Yeni Ürün Oluştur/i }));
+    // "+ Ekle" formunda EAN Barkod alanı olmamalı
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+    expect(within(addDialog).queryByText(/EAN Barkod/i)).not.toBeInTheDocument();
+    fireEvent.click(within(addDialog).getByRole('button', { name: 'Kapat' }));
 
-    fireEvent.change(within(bindDialog).getByLabelText('Model'), {
-      target: { value: 'Galaxy S26 Edge' },
-    });
-    fireEvent.click(within(bindDialog).getByRole('button', { name: '256 GB' }));
-    fireEvent.change(within(bindDialog).getByLabelText('Renk'), {
-      target: { value: 'Siyah' },
-    });
-    fireEvent.change(within(bindDialog).getByLabelText('Başlangıç stok adedi'), {
-      target: { value: '4' },
-    });
-
-    fireEvent.click(
-      within(bindDialog).getByRole('button', { name: /Oluştur ve Barkodu Bağla/i })
-    );
-
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: 'Barkod bağlama' })).not.toBeInTheDocument();
-    });
-
-    // Tarayıcıyı kapat ve hem S26 Ultra 512GB Siyah (11) hem de yeni Galaxy S26 Edge (4) ürününü doğrula
-    fireEvent.click(screen.getByRole('button', { name: /Tarayıcıyı kapat/i }));
-
-    expect(await screen.findByRole('heading', { name: 'Galaxy S26 Edge' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Edge/i }));
-    const edgeMinusBtn = screen.getByRole('button', {
-      name: /Galaxy S26 Edge 256 GB Siyah satış/i,
-    });
-    expect(within(edgeMinusBtn.parentElement!).getByText('4')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Ultra/i }));
-    const ultraMinusBtn = screen.getByRole('button', {
-      name: /Galaxy S26 Ultra 512 GB Siyah satış/i,
-    });
-    expect(within(ultraMinusBtn.parentElement!).getByText('11')).toBeInTheDocument();
+    // "Ayarlar" ekranında "İşlem Bip Sesi" yer almalı, "Barkod Bip Sesi" olmamalı
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+    expect(screen.getByText('İşlem Bip Sesi')).toBeInTheDocument();
+    expect(screen.queryByText('Barkod Bip Sesi')).not.toBeInTheDocument();
   });
 
-  it('shows "Teknosa" header, restricts cloud settings edit access, and allows adding a new staff member via "Yeni" modal', () => {
+  it('shows "Teknosa" header, restricts cloud settings edit access, and allows switching active staff without "Yeni" add-staff modal', () => {
     render(<App />);
 
     expect(screen.getByText('Teknosa')).toBeInTheDocument();
@@ -226,18 +169,13 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     expect(screen.getByRole('button', { name: 'Gül' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mert' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Selin' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Yeni/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Bulut Ayarlarını Aç/i })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Yeni/i }));
-
-    const addStaffDialog = screen.getByRole('dialog', { name: 'Yeni danışman ekle' });
-    fireEvent.change(within(addStaffDialog).getByLabelText('İsim'), {
-      target: { value: 'Deniz' },
-    });
-    fireEvent.click(within(addStaffDialog).getByRole('button', { name: 'Ekle' }));
-
-    expect(screen.queryByRole('dialog', { name: 'Yeni danışman ekle' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Deniz' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Gül' }));
+    expect(
+      screen.getByRole('button', { name: 'Aktif danışman Gül, ayarlara git' })
+    ).toBeInTheDocument();
   });
 
   it('collapses Stock model cards as accordions and orders variants by Color > GB ascending', () => {
@@ -265,25 +203,27 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     ]);
   });
 
-  it('supports 5-series filters, 62-model catalog selection in AddVariantSheet, and deleting an entire model', async () => {
+  it('supports 3 active series filters, 13-model catalog selection in AddVariantSheet, deleting a model, and 13-model sync controls', async () => {
     render(<App />);
 
-    // 5 Seri filtre butonları görünür olmalı
+    // Yalnızca 3 aktif seri filtre butonu görünür olmalı
     expect(screen.getByRole('button', { name: 'S Serisi' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'A Serisi' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Z Serisi' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Note Serisi' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'M Serisi' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Note Serisi' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'M Serisi' })).not.toBeInTheDocument();
 
-    // "+ Ekle" ile Note Serisi kataloğundan Galaxy Note 20 Ultra ekle
+    // "+ Ekle" formunda 3 aktif seri ve Z Serisi kataloğunda Galaxy Z Fold8 Ultra yer almalı
     fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
     const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
 
-    fireEvent.click(within(addDialog).getByRole('button', { name: 'Note Serisi' }));
-    const noteUltraChip = within(addDialog).getByRole('button', {
-      name: 'Galaxy Note 20 Ultra',
+    expect(within(addDialog).queryByRole('button', { name: 'Note Serisi' })).not.toBeInTheDocument();
+    fireEvent.click(within(addDialog).getByRole('button', { name: 'Z Serisi' }));
+    expect(within(addDialog).getByRole('button', { name: 'Galaxy Z Fold8 Ultra' })).toBeInTheDocument();
+    fireEvent.click(within(addDialog).getByRole('button', { name: 'Galaxy Z Fold8 Ultra' }));
+    fireEvent.change(within(addDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'Altın' },
     });
-    fireEvent.click(noteUltraChip);
     fireEvent.click(
       within(addDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i })
     );
@@ -292,9 +232,9 @@ describe('Inventory & Barcode Scanner integration flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
     });
 
-    // Note Serisi filtresiyle Galaxy Note 20 Ultra görünür olmalı
-    fireEvent.click(screen.getByRole('button', { name: 'Note Serisi' }));
-    expect(screen.getByRole('heading', { name: 'Galaxy Note 20 Ultra' })).toBeInTheDocument();
+    // Z Serisi filtresiyle Galaxy Z Fold8 Ultra görünür, Galaxy S26 FE gizli olmalı
+    fireEvent.click(screen.getByRole('button', { name: 'Z Serisi' }));
+    expect(screen.getByRole('heading', { name: 'Galaxy Z Fold8 Ultra' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
 
     // Tümü'ne dön ve Galaxy S26 FE modelini komple kaldır (önce Vazgeç, sonra Onayla)
@@ -317,6 +257,19 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
     });
+
+    // Eksik aktif model varken Stok banner'ı görünmeli ve Ayarlar > 13 Aktif Modele Eşitle geri yüklemeli
+    expect(screen.getByRole('button', { name: '13 Aktif Modele Güncelle' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+    fireEvent.click(screen.getByRole('button', { name: '13 Aktif Modele Eşitle' }));
+    expect(await screen.findByText(/13 aktif model eşitlendi:/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stok' }));
+    expect(screen.getByRole('heading', { name: 'Galaxy S26 FE' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '13 Aktif Modele Güncelle' })
+    ).not.toBeInTheDocument();
   });
 
   it('prevents duplicate variant creation on +Ekle (even with different casing) and increments existing stock on CTA', async () => {
@@ -364,42 +317,6 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     });
     expect(saleButtons).toHaveLength(1);
     expect(within(saleButtons[0].parentElement!).getByText('14')).toBeInTheDocument();
-  });
-
-  it('binds scanned barcode to existing variant instead of duplicating in BindBarcodeSheet "Yeni Ürün Oluştur"', async () => {
-    render(<App />);
-
-    fireEvent.click(screen.getByRole('button', { name: /Barkod veya IMEI tara/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Test Kutusu Okut/i, expanded: false }));
-    fireEvent.click(screen.getByRole('button', { name: /Yeni Kutu \(Tanımsız EAN\)/i }));
-
-    const bindDialog = await screen.findByRole('dialog', { name: 'Barkod bağlama' });
-    fireEvent.click(within(bindDialog).getByRole('button', { name: /Yeni Ürün Oluştur/i }));
-
-    // Zaten mevcut Galaxy S26 FE 256 GB Siyah varyantını yaz
-    fireEvent.change(within(bindDialog).getByLabelText('Model'), {
-      target: { value: 'Galaxy S26 FE' },
-    });
-    fireEvent.click(within(bindDialog).getByRole('button', { name: '256 GB' }));
-    fireEvent.change(within(bindDialog).getByLabelText('Renk'), {
-      target: { value: 'Siyah' },
-    });
-
-    fireEvent.click(
-      within(bindDialog).getByRole('button', { name: /Oluştur ve Barkodu Bağla/i })
-    );
-
-    const resultSheet = await screen.findByRole('dialog', { name: 'Barkod eşleşme sonucu' });
-    expect(within(resultSheet).getByText('Galaxy S26 FE')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Tarayıcıyı kapat/i }));
-
-    const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
-    fireEvent.click(feHeader);
-    const saleButtons = screen.getAllByRole('button', {
-      name: /Galaxy S26 FE 256 GB Siyah satış/i,
-    });
-    expect(saleButtons).toHaveLength(1);
   });
 
   it('records a return on undoLastAction so "Bugün Satış" decreases back down and shows unfiltered count on "Modeli Kaldır"', async () => {
@@ -558,35 +475,41 @@ describe('Inventory & Barcode Scanner integration flows', () => {
     ).toBe(initialSales);
   });
 
-  it('supports Teknosa price tracking via Hızlı Liste and Toplu Yapıştır and displays ₺ prices on ModelCard', async () => {
+  it('supports per-variant Teknosa price tracking via PriceUpdateSheet without Toplu Yapıştır tab and shows ₺ prices only inside expanded ModelCard', async () => {
     render(<App />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Teknosa fiyatlarını güncelle' }));
     const priceDialog = await screen.findByRole('dialog', { name: 'Teknosa fiyat takibi' });
+    expect(within(priceDialog).queryByRole('button', { name: /Toplu Yapıştır/i })).not.toBeInTheDocument();
 
-    // 1. Hızlı Liste üzerinden fiyat gir ve kaydet
-    const s26UltraPriceInput = within(priceDialog).getByLabelText(
-      'Galaxy S26 Ultra 512 GB Teknosa fiyatı'
+    // 1. Hızlı Liste akordeonu varsayılan kapalı olmalı; arama yapınca otomatik açılmalı, temizlenince kapanmalı
+    const ultraPriceAccordion = within(priceDialog).getByRole('button', {
+      name: /Galaxy S26 Ultra/i,
+    });
+    expect(ultraPriceAccordion).toHaveAttribute('aria-expanded', 'false');
+
+    const priceSearchInput = within(priceDialog).getByLabelText('Fiyat listesinde ara');
+    fireEvent.change(priceSearchInput, { target: { value: 'Z Flip8' } });
+    expect(
+      within(priceDialog).getByRole('button', { name: /Galaxy Z Flip8/i })
+    ).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.change(priceSearchInput, { target: { value: '' } });
+
+    const ultraPriceAccordionAfterClear = within(priceDialog).getByRole('button', {
+      name: /Galaxy S26 Ultra/i,
+    });
+    expect(ultraPriceAccordionAfterClear).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(ultraPriceAccordionAfterClear);
+    expect(ultraPriceAccordionAfterClear).toHaveAttribute('aria-expanded', 'true');
+
+    const s26UltraBlackPriceInput = within(priceDialog).getByLabelText(
+      'Galaxy S26 Ultra 512 GB Siyah Teknosa fiyatı'
     );
-    fireEvent.change(s26UltraPriceInput, { target: { value: '99999' } });
+    fireEvent.change(s26UltraBlackPriceInput, { target: { value: '99999' } });
     fireEvent.click(within(priceDialog).getByRole('button', { name: /Değişiklikleri Kaydet \(1\)/i }));
 
     expect(
-      await within(priceDialog).findByText(/Teknosa fiyatı güncellendi\./i)
-    ).toBeInTheDocument();
-
-    // 2. Toplu Yapıştır sekmesiyle başka bir modelin fiyatını güncelle
-    fireEvent.click(within(priceDialog).getByRole('button', { name: 'Toplu Yapıştır' }));
-    fireEvent.change(within(priceDialog).getByLabelText('Toplu fiyat metni'), {
-      target: { value: 'Z Fold7 256 GB: 109.999 TL' },
-    });
-    expect(within(priceDialog).getByText('₺109.999')).toBeInTheDocument();
-    fireEvent.click(
-      within(priceDialog).getByRole('button', { name: /Eşleşen Fiyatları Uygula \(1\)/i })
-    );
-
-    expect(
-      await within(priceDialog).findByText(/Teknosa fiyatı toplu güncellendi\./i)
+      await within(priceDialog).findByText(/1 varyantın Teknosa fiyatı güncellendi\./i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(priceDialog).getByRole('button', { name: 'Kapat' }));
@@ -594,10 +517,442 @@ describe('Inventory & Barcode Scanner integration flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Teknosa fiyat takibi' })).not.toBeInTheDocument();
     });
 
-    // Model kartında fiyat görünür olmalı
+    // Akordeon kapalıyken model kartı başlığında fiyat yazmamalı
     const ultraHeader = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
-    expect(ultraHeader.textContent).toContain('₺99.999');
+    expect(ultraHeader.textContent).not.toContain('₺');
+
+    // Akordeon açıldığında yalnızca Siyah 512 GB satırında fiyat rozeti görünmeli (Mor etkilenmemeli)
     fireEvent.click(ultraHeader);
-    expect(screen.getAllByText('₺99.999').length).toBeGreaterThanOrEqual(1);
+    const ultraCard = ultraHeader.closest('section')!;
+    expect(
+      within(ultraCard).getByRole('button', {
+        name: /512 GB Siyah Teknosa fiyatı ₺99\.999 — linki aç/i,
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(ultraCard).queryByRole('button', {
+        name: /512 GB Mor Teknosa fiyatı/i,
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  it('enforces per-variant URL/price isolation across Model Linkleri, ModelCard inline dialog, and VariantDetailSheet', async () => {
+    render(<App />);
+
+    // 1. Önce Galaxy S26 Ultra 512 GB Siyah için fiyat kaydet (₺99.999)
+    fireEvent.click(screen.getByRole('button', { name: 'Teknosa fiyatlarını güncelle' }));
+    const priceDialog = await screen.findByRole('dialog', { name: 'Teknosa fiyat takibi' });
+    fireEvent.click(within(priceDialog).getByRole('button', { name: /Galaxy S26 Ultra/i }));
+    fireEvent.change(
+      within(priceDialog).getByLabelText('Galaxy S26 Ultra 512 GB Siyah Teknosa fiyatı'),
+      { target: { value: '99999' } }
+    );
+    fireEvent.click(within(priceDialog).getByRole('button', { name: /Değişiklikleri Kaydet \(1\)/i }));
+    expect(await within(priceDialog).findByText(/Teknosa fiyatı güncellendi\./i)).toBeInTheDocument();
+    fireEvent.click(within(priceDialog).getByRole('button', { name: 'Kapat' }));
+
+    // 2. Ayarlar -> Model Linkleri üzerinden 512 GB Siyah için Teknosa URL kaydet; mevcut fiyat korunmalı ve Mor etkilenmemeli
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+    const linksSection = screen.getByRole('region', { name: 'Model Linkleri' });
+    fireEvent.click(within(linksSection).getByRole('button', { name: /Galaxy S26 Ultra/i }));
+
+    const targetUrl = 'https://www.teknosa.com/samsung-galaxy-s26-ultra-512-gb-siyah-p-125079999';
+    const blackUrlInput = within(linksSection).getByLabelText(
+      'Galaxy S26 Ultra 512 GB Siyah Teknosa linki'
+    );
+    fireEvent.change(blackUrlInput, { target: { value: targetUrl } });
+    fireEvent.click(
+      within(linksSection).getByRole('button', { name: 'Galaxy S26 Ultra 512 GB Siyah kaydet' })
+    );
+    expect(await within(linksSection).findByText('Teknosa linki kaydedildi.')).toBeInTheDocument();
+    expect(
+      within(linksSection).getByLabelText('Galaxy S26 Ultra 512 GB Siyah Teknosa fiyatı')
+    ).toHaveValue('99.999');
+    expect(
+      within(linksSection).getByLabelText('Galaxy S26 Ultra 512 GB Mor Teknosa linki')
+    ).toHaveValue('');
+
+    // 3. Stok ekranında akordeon kapalıyken fiyat yazmaz; açınca 512 GB Siyah fiyat rozetine tıklanır
+    fireEvent.click(screen.getByRole('button', { name: 'Stok' }));
+    const ultraAccordionBtn = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
+    expect(ultraAccordionBtn.textContent).not.toContain('₺');
+    fireEvent.click(ultraAccordionBtn);
+
+    const ultraCard = ultraAccordionBtn.closest('section')!;
+    const priceBadgeBtn = within(ultraCard).getByRole('button', {
+      name: /512 GB Siyah Teknosa fiyatı ₺99\.999 — linki aç/i,
+    });
+    fireEvent.click(priceBadgeBtn);
+
+    // 4. "Teknosa linki açılsın mı?" diyaloğunda URL ve "Linki Aç" doğrulanır, ardından inline fiyat güncelleme test edilir
+    const linkDialog = await screen.findByRole('dialog', { name: 'Teknosa linki açma onayı' });
+    expect(within(linkDialog).getByText('Teknosa linki açılsın mı?')).toBeInTheDocument();
+    expect(
+      within(linkDialog).getByText('Galaxy S26 Ultra • 512 GB • Siyah')
+    ).toBeInTheDocument();
+    expect(within(linkDialog).getByRole('link', { name: /Linki Aç/i })).toHaveAttribute(
+      'href',
+      targetUrl
+    );
+
+    const inlinePriceInput = within(linkDialog).getByLabelText(/Bu rengin fiyatını güncelle/i);
+    fireEvent.change(inlinePriceInput, { target: { value: '94999' } });
+    fireEvent.click(within(linkDialog).getByRole('button', { name: 'Kaydet' }));
+    expect(
+      await within(linkDialog).findByText(/Siyah 512 GB fiyatı güncellendi: ₺94\.999/i)
+    ).toBeInTheDocument();
+    fireEvent.click(within(linkDialog).getByRole('button', { name: 'Kapat' }));
+
+    expect(
+      within(ultraCard).getByRole('button', {
+        name: /512 GB Siyah Teknosa fiyatı ₺94\.999 — linki aç/i,
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(ultraCard).queryByRole('button', { name: /512 GB Mor Teknosa fiyatı/i })
+    ).not.toBeInTheDocument();
+
+    // 5. VariantDetailSheet'te barkod alanı veya "Aynı GB'daki diğer renklere" kutusu olmamalı
+    const blackVariantRowBtn = within(ultraCard)
+      .getByRole('button', { name: /512 GB Siyah Teknosa fiyatı ₺94\.999 — linki aç/i })
+      .parentElement!.querySelector('button')!;
+    fireEvent.click(blackVariantRowBtn);
+    const detailDialog = await screen.findByRole('dialog', {
+      name: /Galaxy S26 Ultra Siyah detayları/i,
+    });
+    expect(within(detailDialog).queryByText(/Kayıtlı Barkodlar/i)).not.toBeInTheDocument();
+    expect(within(detailDialog).queryByText(/Kamera ile Barkod Bağla/i)).not.toBeInTheDocument();
+    expect(
+      within(detailDialog).queryByRole('checkbox', {
+        name: /Aynı GB'daki diğer renklere/i,
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  it('hides row price badge completely when variant stock drops to 0, omits EAN badges, and prevents duplicate model cards while keeping 4G/5G distinct', async () => {
+    render(<App />);
+
+    // 1. 1 adet stoklu Galaxy Note 20 Ultra ekle ve fiyat tanımla
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+    fireEvent.change(
+      within(addDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+      { target: { value: 'Galaxy Note 20 Ultra' } }
+    );
+    fireEvent.click(within(addDialog).getByRole('button', { name: '256 GB' }));
+    fireEvent.change(within(addDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'Siyah' },
+    });
+    const noteSpinbuttons = within(addDialog).getAllByRole('spinbutton');
+    fireEvent.change(noteSpinbuttons[0], { target: { value: '1' } });
+    fireEvent.click(within(addDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Teknosa fiyatlarını güncelle' }));
+    const priceDialog = await screen.findByRole('dialog', { name: 'Teknosa fiyat takibi' });
+    fireEvent.click(within(priceDialog).getByRole('button', { name: /Galaxy Note 20 Ultra/i }));
+    fireEvent.change(
+      within(priceDialog).getByLabelText('Galaxy Note 20 Ultra 256 GB Siyah Teknosa fiyatı'),
+      { target: { value: '49999' } }
+    );
+    fireEvent.click(within(priceDialog).getByRole('button', { name: /Değişiklikleri Kaydet \(1\)/i }));
+    expect(await within(priceDialog).findByText(/Teknosa fiyatı güncellendi\./i)).toBeInTheDocument();
+    fireEvent.click(within(priceDialog).getByRole('button', { name: 'Kapat' }));
+
+    // Akordeon kapalıyken fiyat gizli; açıldığında stok > 0 olan varyant satırında fiyat rozeti görünür ve EAN rozeti yoktur
+    const noteHeader = screen.getByRole('button', { name: /Galaxy Note 20 Ultra/i });
+    expect(noteHeader.textContent).not.toContain('₺49.999');
+    const noteCard = noteHeader.closest('section')!;
+    fireEvent.click(noteHeader);
+    expect(
+      within(noteCard).getByRole('button', {
+        name: /256 GB Siyah Teknosa fiyatı ₺49\.999 — linki aç/i,
+      })
+    ).toBeInTheDocument();
+    expect(within(noteCard).queryByText('EAN')).not.toBeInTheDocument();
+    expect(
+      within(noteCard).queryByRole('button', { name: /barkod ekle/i })
+    ).not.toBeInTheDocument();
+
+    // Son 1 adedi satarak stoğu 0'a düşür -> varyant satırındaki fiyat rozeti tamamen gizlenmeli
+    fireEvent.click(
+      within(noteCard).getByRole('button', { name: /Galaxy Note 20 Ultra 256 GB Siyah satış/i })
+    );
+    const saleDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(saleDialog).getByRole('button', { name: /Satış · Stok Düş \(-1\)/i }));
+
+    await waitFor(() => {
+      expect(
+        within(noteCard).queryByRole('button', { name: /Teknosa fiyatı .* — linki aç/i })
+      ).not.toBeInTheDocument();
+    });
+    expect(noteCard.textContent).not.toContain('₺49.999');
+
+    // 2. "Samsung Galaxy S26 Ultra" eklendiğinde ikinci model kartı açılmaz, mevcut karta birleşir
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const dupDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+    fireEvent.click(within(dupDialog).getByRole('button', { name: '1 TB' }));
+    fireEvent.change(within(dupDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'Mor' },
+    });
+    fireEvent.change(
+      within(dupDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+      { target: { value: 'Samsung Galaxy S26 Ultra' } }
+    );
+    expect(
+      within(dupDialog).getByText(/Bu model stokta kayıtlı \(Galaxy S26 Ultra\)/i)
+    ).toBeInTheDocument();
+    fireEvent.click(within(dupDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByRole('heading', { name: 'Galaxy S26 Ultra' })).toHaveLength(1);
+
+    // 3. 4G ve 5G modeller ayrı model kartları olarak kalmalı
+    for (const modelName of ['Galaxy A17 4G', 'Galaxy A17 5G']) {
+      fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+      const aDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+      fireEvent.click(within(aDialog).getByRole('button', { name: 'A Serisi' }));
+      fireEvent.change(
+        within(aDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+        { target: { value: modelName } }
+      );
+      fireEvent.click(within(aDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+      });
+    }
+
+    expect(screen.getByRole('heading', { name: 'Galaxy A17 4G' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Galaxy A17 5G' })).toBeInTheDocument();
+  });
+
+  it('shows retroactive date-range & series-based sales report accordion in ReportsView and excludes Sevk from Net Satış', async () => {
+    render(<App />);
+
+    // 1. S Serisi (Galaxy S26 Ultra 512 GB Siyah) için +1 satış yap
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Ultra/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Galaxy S26 Ultra 512 GB Siyah satış/i })
+    );
+    const saleDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(saleDialog).getByRole('button', { name: /Satış · Stok Düş \(-1\)/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Stok azaltma onayı' })).not.toBeInTheDocument();
+    });
+
+    // 2. A Serisi (Galaxy A57 5G 128 GB Grafit) için 2 adet Sevk yap (Net Satışa dahil olmamalı)
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy A57 5G/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Galaxy A57 5G 128 GB Grafit satış/i })
+    );
+    const sevkDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(sevkDialog).getByRole('button', { name: 'Sevk' }));
+    fireEvent.change(within(sevkDialog).getByLabelText('Sevk adedi'), { target: { value: '2' } });
+    fireEvent.click(within(sevkDialog).getByRole('button', { name: /Sevk · Stok Düş \(-2\)/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Stok azaltma onayı' })).not.toBeInTheDocument();
+    });
+
+    // 3. Rapor sekmesini aç; Notlardan Toplu İçe Aktar olmamalı ve Geriye Dönük Rapor varsayılan kapalı başlamalı
+    fireEvent.click(screen.getByRole('button', { name: 'Rapor' }));
+    expect(screen.queryByText(/Notlardan Toplu İçe Aktar/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Google Keep/i)).not.toBeInTheDocument();
+
+    const retroToggleBtn = await screen.findByRole('button', {
+      name: /Geriye Dönük Satış & Seri Raporu/i,
+    });
+    expect(retroToggleBtn).toHaveAttribute('aria-expanded', 'false');
+    const reportSection = retroToggleBtn.closest('section')!;
+    expect(within(reportSection).queryByRole('button', { name: 'Bugün' })).not.toBeInTheDocument();
+
+    // Akordeonu aç
+    fireEvent.click(retroToggleBtn);
+    expect(retroToggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // "Bugün" önayarını seç ve KPI'ları kontrol et (Seed bugün satışları + 1 S26 Ultra = netSatış, Sevk = 2)
+    fireEvent.click(within(reportSection).getByRole('button', { name: 'Bugün' }));
+
+    const netTile = within(reportSection).getByText('Net Satış').closest('div')!;
+    const sevkTile = within(reportSection).getByText('Sevk (Hariç)').closest('div')!;
+    await waitFor(() => {
+      expect(within(sevkTile).getByText('2')).toBeInTheDocument();
+    });
+    const todayTotalNet = Number(netTile.querySelectorAll('p')[1]?.textContent ?? '0');
+    expect(todayTotalNet).toBeGreaterThanOrEqual(1);
+
+    // Seri dağılımında S Serisi açılıp Galaxy S26 Ultra model kırılımı görülebilmeli
+    const sSeriesRowBtn = within(reportSection).getByRole('button', { name: /S Serisi/i, expanded: false });
+    fireEvent.click(sSeriesRowBtn);
+    expect(within(reportSection).getByText('Galaxy S26 Ultra')).toBeInTheDocument();
+
+    // Seri filtresi: A Serisi seçildiğinde S Serisi gizlenmeli; Sevk (Hariç) 2 kalmalı
+    const seriesBar = within(reportSection).getByRole('button', { name: 'A Serisi' }).parentElement!;
+    fireEvent.click(within(seriesBar).getByRole('button', { name: 'A Serisi' }));
+    expect(within(reportSection).queryByText('Galaxy S26 Ultra')).not.toBeInTheDocument();
+    expect(within(sevkTile).getByText('2')).toBeInTheDocument();
+
+    // Tümü + Danışman filtresi ("Sefa")
+    fireEvent.click(within(seriesBar).getByRole('button', { name: 'Tümü' }));
+    fireEvent.click(within(reportSection).getByRole('button', { name: 'Sefa' }));
+    expect(Number(netTile.querySelectorAll('p')[1]?.textContent ?? '0')).toBeLessThanOrEqual(
+      todayTotalNet
+    );
+    fireEvent.click(within(reportSection).getByRole('button', { name: 'Tüm Danışmanlar' }));
+
+    // Özel geçmiş tarih aralığı seçildiğinde kayıt bulunamaz (Net Satış = 0)
+    fireEvent.change(within(reportSection).getByLabelText('Başlangıç tarihi'), {
+      target: { value: '2020-01-01' },
+    });
+    fireEvent.change(within(reportSection).getByLabelText('Bitiş tarihi'), {
+      target: { value: '2020-01-02' },
+    });
+    await waitFor(() => {
+      expect(
+        within(reportSection).getByText('Seçili tarih aralığı ve filtreler için satış kaydı bulunamadı.')
+      ).toBeInTheDocument();
+    });
+    expect(within(netTile).getByText('0')).toBeInTheDocument();
+  });
+
+  it('opens Hedefler tab, edits monthly targets to unlock Flagship/Mass commission, expands segments, and keeps Prim Oran Tablosu collapsed by default', async () => {
+    render(<App />);
+
+    // 1. Bir satış (S26 Ultra) ve bir Sevk (A57 5G) yap
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Ultra/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Galaxy S26 Ultra 512 GB Siyah satış/i })
+    );
+    const saleDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(saleDialog).getByRole('button', { name: /Satış · Stok Düş \(-1\)/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Stok azaltma onayı' })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy A57 5G/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Galaxy A57 5G 128 GB Grafit satış/i })
+    );
+    const sevkDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(sevkDialog).getByRole('button', { name: 'Sevk' }));
+    fireEvent.change(within(sevkDialog).getByLabelText('Sevk adedi'), { target: { value: '2' } });
+    fireEvent.click(within(sevkDialog).getByRole('button', { name: /Sevk · Stok Düş \(-2\)/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Stok azaltma onayı' })).not.toBeInTheDocument();
+    });
+
+    // 2. Hedefler sekmesini aç
+    fireEvent.click(screen.getByRole('button', { name: 'Hedefler' }));
+    expect(await screen.findByText('Kazanılan Toplam Prim')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'FLAGSHIP' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'MASS' })).toBeInTheDocument();
+    expect(screen.getByText(/2 sevk hariç/i)).toBeInTheDocument();
+    const belowBadges = screen.getAllByText('Baraj Altı');
+    expect(belowBadges[0].className).toContain('bg-rose-100');
+
+    // Prim Oran Tablosu varsayılan kapalı başlamalı
+    const rateTableToggle = screen.getByRole('button', {
+      name: /Prim Oran Tablosu \(Other Cities\)/i,
+    });
+    expect(rateTableToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/₺250 \/ ₺350 \/ ₺500/i)).not.toBeInTheDocument();
+
+    // 3. Aylık hedefleri 5 Flagship / 4 Mass olarak güncelle ki seed+satış verisiyle prim açılsın
+    fireEvent.click(screen.getByRole('button', { name: /Hedefleri Düzenle/i }));
+    fireEvent.change(screen.getByLabelText('Flagship %100 Hedefi'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Mass %100 Hedefi'), { target: { value: '4' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Kaydet' }));
+
+    expect(await screen.findByText(/hedefleri kaydedildi\./i)).toBeInTheDocument();
+
+    // Kazanılan Toplam Prim ₺0 olmamalı ve %100 Tamamlandı rozetleri yeşil tonda görünmeli
+    await waitFor(() => {
+      const completedBadges = screen.getAllByText('%100 Tamamlandı');
+      expect(completedBadges.length).toBeGreaterThanOrEqual(1);
+      expect(completedBadges[0].className).toContain('from-emerald-500');
+    });
+    const heroCard = screen.getByText('Kazanılan Toplam Prim').closest('section')!;
+    expect(heroCard.textContent).not.toContain('Kazanılan Toplam Prim₺0');
+
+    // 4. Flagship High segmenti açıldığında Galaxy S26 Ultra model kırılımı görünmeli
+    const flagshipHighBtn = screen.getByRole('button', { name: /Flagship High/i });
+    expect(flagshipHighBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(flagshipHighBtn);
+    expect(flagshipHighBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(within(flagshipHighBtn.parentElement!).getByText('Galaxy S26 Ultra')).toBeInTheDocument();
+
+    // 5. Prim Oran Tablosu akordeonunu aç
+    fireEvent.click(rateTableToggle);
+    expect(rateTableToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/₺250 \/ ₺350 \/ ₺500/i)).toBeInTheDocument();
+  });
+
+  it('shows unread critical stock notifications (<= 5) strictly inside top-right NotificationBell dropdown without screen pop-ups', async () => {
+    render(<App />);
+
+    // 1. Panel kapalıyken ekranda otomatik pop-up / "[Kritik Stok!]" uyarısı olmamalı
+    expect(screen.queryByText('[Kritik Stok!]')).not.toBeInTheDocument();
+
+    const bellBtn = screen.getByRole('button', { name: /Bildirimler/i });
+    expect(bellBtn).toHaveAttribute('aria-expanded', 'false');
+    const initialBadge = screen.getByTestId('notification-unread-badge');
+    const initialUnreadCount = Number(initialBadge.textContent);
+    expect(initialUnreadCount).toBeGreaterThan(0);
+
+    // 2. Bildirimler dropdown paneli açıldığında tam okunmamış sayısı kadar [Kritik Stok!] satırı görünmeli
+    fireEvent.click(bellBtn);
+    expect(bellBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const notifDialog = screen.getByRole('dialog', { name: 'Kritik stok bildirimleri' });
+    const criticalTags = within(notifDialog).getAllByText('[Kritik Stok!]');
+    expect(criticalTags).toHaveLength(initialUnreadCount);
+    expect(within(notifDialog).getByText(`${initialUnreadCount} okunmamış`).className).toContain(
+      'whitespace-nowrap'
+    );
+    expect(within(notifDialog).getByText('Tükendi (0 adet)')).toBeInTheDocument();
+
+    // 3. "Tümünü Okundu İşaretle" ayrı satırda whitespace-nowrap ile yer almalı ve tıklanınca rozeti sıfırlamalı
+    const markAllBtn = within(notifDialog).getByRole('button', { name: /Tümünü Okundu İşaretle/i });
+    expect(markAllBtn.className).toContain('whitespace-nowrap');
+    fireEvent.click(markAllBtn);
+    expect(screen.queryByTestId('notification-unread-badge')).not.toBeInTheDocument();
+
+    fireEvent.click(within(notifDialog).getByRole('button', { name: 'Bildirim panelini kapat' }));
+    expect(screen.queryByRole('dialog', { name: 'Kritik stok bildirimleri' })).not.toBeInTheDocument();
+
+    // 4. Stoğu 6 olan Galaxy S26 FE 256 GB Siyah'tan 1 adet düş (5 adet -> kritik eşik!)
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 FE/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Galaxy S26 FE 256 GB Siyah satış/i })
+    );
+    const saleDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    fireEvent.click(within(saleDialog).getByRole('button', { name: /Satış · Stok Düş \(-1\)/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Stok azaltma onayı' })).not.toBeInTheDocument();
+    });
+
+    // Okunmamış rozeti 1 olmalı ve ekranda pop-up çıkmamalı
+    expect(screen.getByTestId('notification-unread-badge')).toHaveTextContent('1');
+    expect(screen.queryByText('[Kritik Stok!]')).not.toBeInTheDocument();
+
+    // 5. Okunmamış satıra tıklayınca panel kapanır, VariantDetailSheet açılır ve rozet temizlenir
+    fireEvent.click(screen.getByRole('button', { name: /Bildirimler/i }));
+    const reopenedDialog = screen.getByRole('dialog', { name: 'Kritik stok bildirimleri' });
+    const s26FeNotifRow = within(reopenedDialog)
+      .getAllByRole('button')
+      .find((btn) => btn.textContent?.includes('Galaxy S26 FE') && btn.textContent?.includes('256 GB • Siyah'));
+    expect(s26FeNotifRow).toBeDefined();
+    expect(within(s26FeNotifRow!).getByText('5 adet')).toBeInTheDocument();
+    fireEvent.click(s26FeNotifRow!);
+
+    expect(screen.queryByRole('dialog', { name: 'Kritik stok bildirimleri' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('notification-unread-badge')).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('dialog', { name: /Galaxy S26 FE Siyah detayları/i })
+    ).toBeInTheDocument();
   });
 });

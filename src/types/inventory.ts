@@ -8,8 +8,6 @@ export type SeriesName =
 
 export type MovementType = 'sale' | 'transfer' | 'restock' | 'adjust' | 'return' | 'init';
 
-export type ScanMode = 'sale' | 'restock' | 'lookup';
-
 export type ThemeMode = 'light' | 'dark';
 
 export interface StockVariant {
@@ -111,4 +109,12 @@ export interface NewVariantInput {
   barcodes?: string[];
   teknosaPrice?: number;
   teknosaUrl?: string;
+}
+
+export interface MonthlyTargetConfig {
+  monthKey: string;
+  flagshipTarget: number;
+  massTarget: number;
+  updatedAt: string;
+  updatedBy: string;
 }

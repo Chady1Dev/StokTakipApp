@@ -1,10 +1,42 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { fetchTeknosaPrice } from './api/teknosa-price.ts';
+
+function teknosaPriceDevPlugin(): Plugin {
+  return {
+    name: 'teknosa-price-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/teknosa-price', async (req, res, next) => {
+        if (req.method !== 'GET') {
+          res.statusCode = 405;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(
+            JSON.stringify({ ok: false, blocked: false, reason: 'Yalnızca GET desteklenir.' })
+          );
+          return;
+        }
+        try {
+          const parsed = new URL(req.url ?? '', 'http://localhost');
+          const targetUrl = parsed.searchParams.get('url') ?? '';
+          const { status, body } = await fetchTeknosaPrice(targetUrl);
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(body));
+        } catch {
+          next();
+        }
+      });
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
+    teknosaPriceDevPlugin(),
     react(),
     tailwindcss(),
     VitePWA({
