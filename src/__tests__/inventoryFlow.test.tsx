@@ -955,4 +955,73 @@ describe('Inventory & Sales Reporting integration flows', () => {
       await screen.findByRole('dialog', { name: /Galaxy S26 FE Siyah detayları/i })
     ).toBeInTheDocument();
   });
+
+  it('supports Toplu Satış inside stock deduction confirmation dialog and updates Stock KPI and Movements atomically', async () => {
+    render(<App />);
+
+    const salesTileBefore = screen.getByText('Bugün Satış').parentElement!;
+    const initialSales = Number(salesTileBefore.querySelectorAll('p')[1]?.textContent ?? '0');
+
+    // 1. S26 Ultra kartını aç ve 512 GB sekmesine geç
+    fireEvent.click(screen.getByRole('button', { name: /Galaxy S26 Ultra/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^512 GB \(/i }));
+
+    // 1 adetli varyantta (Mor) "Toplu Satış" pasif olmalı
+    fireEvent.click(
+      screen.getByRole('button', { name: /Galaxy S26 Ultra 512 GB Mor satış/i })
+    );
+    const singleDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    expect(within(singleDialog).getByRole('button', { name: 'Toplu Satış' })).toBeDisabled();
+    fireEvent.click(within(singleDialog).getByRole('button', { name: 'Vazgeç' }));
+
+    // 2. 12 adetli 512 GB Siyah için Toplu Satış aç (5 adet sat -> 7 kalmalı)
+    const minusBtn = screen.getByRole('button', {
+      name: /Galaxy S26 Ultra 512 GB Siyah satış/i,
+    });
+    const rowActions = minusBtn.parentElement!;
+    expect(within(rowActions).getByText('12')).toBeInTheDocument();
+
+    fireEvent.click(minusBtn);
+    const bulkDialog = screen.getByRole('dialog', { name: 'Stok azaltma onayı' });
+    const bulkBtn = within(bulkDialog).getByRole('button', { name: 'Toplu Satış' });
+    expect(bulkBtn).toBeEnabled();
+    fireEvent.click(bulkBtn);
+
+    // Adet seçici açılmalı, hızlı seçim (3), + artır (4) ve direkt input (5) ile dinamik önizleme güncellenmeli
+    expect(within(bulkDialog).getByText('Toplu Satış Adedi')).toBeInTheDocument();
+    fireEvent.click(within(bulkDialog).getByRole('button', { name: '3' }));
+    fireEvent.click(within(bulkDialog).getByRole('button', { name: 'Toplu satış adedini artır' }));
+    expect(within(bulkDialog).getByLabelText('Toplu satış adedi')).toHaveValue(4);
+
+    // "Tekli (-1)" ile tekli moda dönüp tekrar Toplu Satış seçilebilmeli
+    fireEvent.click(within(bulkDialog).getByRole('button', { name: 'Tekli (-1)' }));
+    expect(within(bulkDialog).getByRole('button', { name: /Satış · Stok Düş \(-1\)/i })).toBeInTheDocument();
+    fireEvent.click(within(bulkDialog).getByRole('button', { name: 'Toplu Satış' }));
+
+    fireEvent.change(within(bulkDialog).getByLabelText('Toplu satış adedi'), {
+      target: { value: '5' },
+    });
+    expect(within(bulkDialog).getByText('7 adet')).toBeInTheDocument();
+
+    fireEvent.click(
+      within(bulkDialog).getByRole('button', { name: /Toplu Satışı Onayla \(-5\)/i })
+    );
+
+    await waitFor(() => {
+      expect(within(rowActions).getByText('7')).toBeInTheDocument();
+    });
+
+    // Bugün Satış KPI +5 artmalı ve Undo toast (-5) görünmeli
+    expect(
+      Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(initialSales + 5);
+    expect(
+      await screen.findByText(/Galaxy S26 Ultra 512 GB Siyah \(-5\)/i)
+    ).toBeInTheDocument();
+
+    // Hareketler sekmesinde "Toplu satış" notuyla tek atomik kayıt yer almalı
+    fireEvent.click(screen.getByRole('button', { name: 'Hareketler' }));
+    expect(screen.getByText('Toplu satış')).toBeInTheDocument();
+    expect(screen.getByText('Satış -5')).toBeInTheDocument();
+  });
 });
