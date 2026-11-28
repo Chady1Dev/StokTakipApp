@@ -1,13 +1,17 @@
 -- ============================================================================
--- Samsung Stok Asistanı — 008 RLS ve Anon Erişim Kilitlemesi
+-- Samsung Stok Asistanı — 008 RLS, İzin ve İndeks Sertleştirme
 -- ============================================================================
 -- Amaç:
---   Canlı doğrulamada `stock_variants` ve `stock_movements` tablolarında
---   `anon` rolünün hâlâ okuma yapabildiği (eski politika adı veya `anon/public`
---   tablo izinleri nedeniyle) tespit edilmiştir.
---   Bu migrasyon tüm eski politikaları adından bağımsız olarak temizler, RLS'yi
---   kesin olarak aktif eder, `public`/`anon` tablo yetkilerini kaldırır ve sadece
---   giriş yapmış (`authenticated`) danışman oturumlarına yetki verir.
+--   1. `stock_variants`, `stock_movements` ve `monthly_targets` tablolarındaki
+--      eski/anonim RLS politikalarını adından bağımsız olarak temizler, RLS'yi
+--      aktif eder, `public`/`anon` tablo yetkilerini kaldırır ve yalnızca giriş
+--      yapmış (`authenticated`) danışman oturumlarına en az ayrıcalık ilkesiyle
+--      erişim verir.
+--   2. `adjust_variant_stock` fonksiyonunu `SECURITY INVOKER` yapar (RLS'yi
+--      atlamadan atomik çalışır) ve `daily_sales_summary` görünümünü sadece
+--      `authenticated` için salt-okunur (`SELECT`) yapar.
+--   3. Kullanılmayan eski barkod indeksini kaldırır ve `stock_movements.variant_id`
+--      foreign key kapsayıcı indeksini ekler.
 -- Idempotent (güvenle tekrar çalıştırılabilir).
 -- ============================================================================
 
@@ -38,9 +42,9 @@ end;
 $$;
 
 -- 3. `public` ve `anon` rollerinden doğrudan tablo izinlerini kaldır
-revoke all on public.stock_variants from public, anon;
-revoke all on public.stock_movements from public, anon;
-revoke all on public.monthly_targets from public, anon;
+revoke all on public.stock_variants from public, anon, authenticated;
+revoke all on public.stock_movements from public, anon, authenticated;
+revoke all on public.monthly_targets from public, anon, authenticated;
 
 -- `authenticated` için en az ayrıcalık ilkesi
 grant select, insert, update, delete on public.stock_variants to authenticated;
@@ -101,7 +105,11 @@ create policy "monthly_targets_update"
   using (true)
   with check (true);
 
--- 5. RPC fonksiyonu ve rapor görünümü izinlerini doğrula
+-- 5. RPC fonksiyonu ve rapor görünümü izinlerini sertleştir
+alter function public.adjust_variant_stock(
+  text, uuid, integer, text, text, text, text, text
+) security invoker;
+
 revoke all on function public.adjust_variant_stock(
   text, uuid, integer, text, text, text, text, text
 ) from public, anon;
@@ -112,8 +120,14 @@ grant execute on function public.adjust_variant_stock(
 do $$
 begin
   if to_regclass('public.daily_sales_summary') is not null then
-    execute 'revoke all on public.daily_sales_summary from public, anon';
+    execute 'revoke all on public.daily_sales_summary from public, anon, authenticated';
     execute 'grant select on public.daily_sales_summary to authenticated, service_role';
   end if;
 end;
 $$;
+
+-- 6. İndeks iyileştirmeleri (barkod indeksi temizliği + FK kapsayıcı indeks)
+drop index if exists public.idx_stock_variants_barcodes_gin;
+
+create index if not exists idx_stock_movements_variant_id
+  on public.stock_movements (variant_id);
