@@ -50,7 +50,7 @@ export default defineConfig({
         name: 'Samsung Stok Asistanı',
         short_name: 'Samsung Stok',
         description:
-          'Teknosa Samsung telefon standı için barkodlu ve canlı senkronizasyonlu stok takip uygulaması',
+          'Teknosa Samsung telefon standı için canlı senkronizasyonlu stok, satış ve prim takip uygulaması',
         theme_color: '#1428A0',
         background_color: '#F4F6F9',
         display: 'standalone',
