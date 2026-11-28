@@ -1,6 +1,7 @@
-import { Loader2, Moon, Smartphone, Sun } from 'lucide-react';
+import { Loader2, Moon, Sun } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
 import type { StockVariant } from '../../types/inventory';
+import { BrandLogo } from '../common/BrandLogo';
 import { NotificationBell } from './NotificationBell';
 
 export interface HeaderProps {
@@ -20,9 +21,7 @@ export function Header({ onOpenSettingsTab, onSelectVariant }: HeaderProps) {
       <div className="max-w-md mx-auto px-3 py-2.5 flex items-center justify-between gap-1.5 min-w-0">
         {/* Sol: Marka ve Mağaza Adı */}
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-[#1428A0] to-[#2962FF] dark:from-[#2962FF] dark:to-[#1D4ED8] text-white flex items-center justify-center shadow-sm shadow-[#1428A0]/20 shrink-0">
-            <Smartphone className="w-4.5 h-4.5" />
-          </div>
+          <BrandLogo className="w-9 h-9 rounded-2xl shadow-sm shadow-[#1428A0]/25 shrink-0" />
           <div className="min-w-0">
             <h1 className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap leading-tight">
               Samsung Stok
