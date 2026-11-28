@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { AlertTriangle, Loader2, Smartphone, X } from 'lucide-react';
+import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { InventoryProvider, useInventory } from './store/InventoryContext';
 import type { StockVariant } from './types/inventory';
 import { LoginScreen } from './components/auth/LoginScreen';
+import { BrandLogo } from './components/common/BrandLogo';
 import { Header } from './components/layout/Header';
 import { BottomNav, type NavTab } from './components/layout/BottomNav';
+import { PwaInstallPrompt } from './components/layout/PwaInstallPrompt';
 import { UndoToast } from './components/layout/UndoToast';
 import { StockDashboard } from './components/inventory/StockDashboard';
 import { VariantDetailSheet } from './components/inventory/VariantDetailSheet';
@@ -33,9 +35,7 @@ function AppShell() {
   if (cloudConfig.enabled && authLoading) {
     return (
       <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-4">
-        <div className="w-12 h-12 rounded-3xl bg-gradient-to-br from-[#1428A0] to-[#2962FF] text-white flex items-center justify-center shadow-md shadow-[#1428A0]/25 mb-3">
-          <Smartphone className="w-6 h-6" />
-        </div>
+        <BrandLogo className="w-14 h-14 rounded-3xl shadow-md shadow-[#1428A0]/25 mb-3" />
         <div className="flex items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
           <Loader2 className="w-4 h-4 animate-spin text-[#1428A0] dark:text-blue-400" />
           <span>Oturum kontrol ediliyor...</span>
@@ -46,16 +46,20 @@ function AppShell() {
 
   if (cloudConfig.enabled && !authUser) {
     return (
-      <LoginScreen
-        onSignIn={signInWithCredentials}
-        storeCode={cloudConfig.storeCode}
-      />
+      <>
+        <PwaInstallPrompt />
+        <LoginScreen
+          onSignIn={signInWithCredentials}
+          storeCode={cloudConfig.storeCode}
+        />
+      </>
     );
   }
 
   return (
     <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 overflow-x-hidden">
       <div className="max-w-md mx-auto min-h-screen flex flex-col relative">
+        <PwaInstallPrompt />
         <Header
           onOpenSettingsTab={() => setActiveTab('settings')}
           onSelectVariant={(variant) => setSelectedVariant(variant)}
