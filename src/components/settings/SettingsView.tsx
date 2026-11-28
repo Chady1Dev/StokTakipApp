@@ -43,7 +43,7 @@ export function SettingsView({
     flushPendingQueue,
     exportJsonBackup,
     importJsonBackup,
-    resetToSeedData,
+    resetAllDataToEmpty,
     syncInventoryToActive13Models,
   } = useInventory();
 
@@ -103,10 +103,13 @@ export function SettingsView({
     }
   };
 
-  const handleResetSeed = async () => {
-    await resetToSeedData();
+  const handleResetAllData = async () => {
+    await resetAllDataToEmpty();
     setConfirmReset(false);
-    setBackupFeedback({ ok: true, message: 'Başlangıç demo verileri geri yüklendi.' });
+    setBackupFeedback({
+      ok: true,
+      message: 'Stok ve yerel önbellek sıfırlandı (0 başlangıç).',
+    });
   };
 
   const handleSyncActive13 = async () => {
@@ -118,7 +121,7 @@ export function SettingsView({
       const res = await syncInventoryToActive13Models();
       setBackupFeedback({
         ok: true,
-        message: `13 aktif model eşitlendi: ${res.added} eklendi, ${res.removed} eski kaldırıldı, ${res.preserved} korundu.`,
+        message: `13 aktif model eşitlendi: ${res.added} (0 adet) eklendi, ${res.removed} eski kaldırıldı, ${res.preserved} korundu.`,
       });
     } finally {
       setSyncingActive13(false);
@@ -427,14 +430,14 @@ export function SettingsView({
             className="w-full min-h-[44px] rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-extrabold flex items-center justify-center gap-1.5"
           >
             <RotateCcw className="w-4 h-4" />
-            <span>Örnek Verileri Sıfırla</span>
+            <span>Stok ve Yerel Önbelleği Sıfırla</span>
           </button>
         ) : (
           <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 p-3 space-y-2">
             <p className="text-xs font-bold text-rose-800 dark:text-rose-200 text-center">
               {cloudConfig.enabled
-                ? 'Yerel veriler ve bağlı Supabase mağaza stoğu başlangıç demo verilerine sıfırlansın mı?'
-                : 'Yerel stok ve hareketler başlangıç demo verilerine sıfırlansın mı?'}
+                ? 'Tüm yerel veriler (stok, hareket, bildirim önbelleği) ve bağlı Supabase stoğu 0 olarak temizlensin mi? (Giriş kullanıcıları korunur)'
+                : 'Tüm yerel stok, hareket ve hedef kayıtları temizlensin mi?'}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -446,7 +449,7 @@ export function SettingsView({
               </button>
               <button
                 type="button"
-                onClick={() => void handleResetSeed()}
+                onClick={() => void handleResetAllData()}
                 className="min-h-[42px] rounded-xl bg-rose-600 text-white text-xs font-extrabold"
               >
                 Evet, Sıfırla

@@ -2,6 +2,121 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { LoginScreen } from '../components/auth/LoginScreen';
+import { createCatalogZeroVariants, DEFAULT_STORE_CODE } from '../data/seedData';
+import type { StockMovement } from '../types/inventory';
+
+function seedTestInventory() {
+  const qtyOverrides: Record<string, number> = {
+    'Galaxy S26 Ultra::256 GB::Açık Mavi': 2,
+    'Galaxy S26 Ultra::256 GB::Siyah': 5,
+    'Galaxy S26 Ultra::512 GB::Mor': 1,
+    'Galaxy S26 Ultra::512 GB::Siyah': 12,
+    'Galaxy S26 Ultra::512 GB::Açık Mavi': 0,
+    'Galaxy S26 FE::128 GB::Su Yeşili': 4,
+    'Galaxy S26 FE::128 GB::Siyah': 3,
+    'Galaxy S26 FE::256 GB::Su Yeşili': 5,
+    'Galaxy S26 FE::256 GB::Siyah': 6,
+    'Galaxy S26 FE::256 GB::Açık Mavi': 3,
+    'Galaxy Z Fold8::256 GB::Siyah': 3,
+    'Galaxy A57 5G::128 GB::Grafit': 8,
+    'Galaxy A57 5G::128 GB::Beyaz': 4,
+  };
+
+  const variants = createCatalogZeroVariants(DEFAULT_STORE_CODE, 'Sefa').map((v) => {
+    const key = `${v.model}::${v.storage}::${v.colorName}`;
+    return {
+      ...v,
+      quantity: key in qtyOverrides ? qtyOverrides[key] : 7,
+    };
+  });
+
+  const nowIso = new Date().toISOString();
+  const findVar = (model: string, storage: string, colorName: string) =>
+    variants.find((v) => v.model === model && v.storage === storage && v.colorName === colorName)!;
+
+  const s26Plus = findVar('Galaxy S26+', '256 GB', 'Siyah');
+  const zFlip8 = findVar('Galaxy Z Flip8', '256 GB', 'Açık Mavi');
+  const zFold8 = findVar('Galaxy Z Fold8', '256 GB', 'Siyah');
+  const a37 = findVar('Galaxy A37 5G', '128 GB', 'Siyah');
+  const a17 = findVar('Galaxy A17', '128 GB', 'Siyah');
+
+  const movements: StockMovement[] = [
+    {
+      id: 'move-test-1',
+      storeCode: DEFAULT_STORE_CODE,
+      variantId: s26Plus.id,
+      modelSnapshot: s26Plus.model,
+      storageSnapshot: s26Plus.storage,
+      colorSnapshot: s26Plus.colorName,
+      type: 'sale',
+      delta: -2,
+      prevQty: 9,
+      newQty: 7,
+      staffName: 'Sefa',
+      createdAt: nowIso,
+    },
+    {
+      id: 'move-test-2',
+      storeCode: DEFAULT_STORE_CODE,
+      variantId: zFlip8.id,
+      modelSnapshot: zFlip8.model,
+      storageSnapshot: zFlip8.storage,
+      colorSnapshot: zFlip8.colorName,
+      type: 'sale',
+      delta: -1,
+      prevQty: 8,
+      newQty: 7,
+      staffName: 'Gül',
+      createdAt: nowIso,
+    },
+    {
+      id: 'move-test-3',
+      storeCode: DEFAULT_STORE_CODE,
+      variantId: zFold8.id,
+      modelSnapshot: zFold8.model,
+      storageSnapshot: zFold8.storage,
+      colorSnapshot: zFold8.colorName,
+      type: 'sale',
+      delta: -1,
+      prevQty: 4,
+      newQty: 3,
+      staffName: 'Sefa',
+      createdAt: nowIso,
+    },
+    {
+      id: 'move-test-4',
+      storeCode: DEFAULT_STORE_CODE,
+      variantId: a37.id,
+      modelSnapshot: a37.model,
+      storageSnapshot: a37.storage,
+      colorSnapshot: a37.colorName,
+      type: 'sale',
+      delta: -2,
+      prevQty: 9,
+      newQty: 7,
+      staffName: 'Sefa',
+      createdAt: nowIso,
+    },
+    {
+      id: 'move-test-5',
+      storeCode: DEFAULT_STORE_CODE,
+      variantId: a17.id,
+      modelSnapshot: a17.model,
+      storageSnapshot: a17.storage,
+      colorSnapshot: a17.colorName,
+      type: 'sale',
+      delta: -2,
+      prevQty: 9,
+      newQty: 7,
+      staffName: 'Gül',
+      createdAt: nowIso,
+    },
+  ];
+
+  localStorage.setItem('stok_clean_epoch_v2', '2026-11-28-zero-reset');
+  localStorage.setItem('stok_variants_v1', JSON.stringify(variants));
+  localStorage.setItem('stok_movements_v1', JSON.stringify(movements));
+}
 
 describe('Inventory & Sales Reporting integration flows', () => {
   beforeEach(() => {
@@ -16,7 +131,84 @@ describe('Inventory & Sales Reporting integration flows', () => {
     window.history.replaceState(null, '', '/');
   });
 
+  it('starts completely empty (0 products, 0 movements, 0 notifications) and creates 13 active models at 0 qty only on explicit request', async () => {
+    render(<App />);
+
+    expect(screen.getByText('Henüz ürün kaydı yok')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '13 Aktif Modele Güncelle' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('notification-unread-badge')).not.toBeInTheDocument();
+
+    expect(
+      Number(screen.getByText('Toplam Adet').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(0);
+    expect(
+      Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(0);
+
+    fireEvent.click(screen.getByRole('button', { name: '13 Aktif Modeli 0 Adetle Hazırla' }));
+    expect(await screen.findByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Galaxy A08 LTE' })).toBeInTheDocument();
+
+    // Hazırlanan modellerin stoğu kesinlikle 0 olmalıdır (uydurma adet üretilmez)
+    expect(
+      Number(screen.getByText('Toplam Adet').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(0);
+    expect(
+      Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(0);
+  });
+
+  it('clears stale legacy cached data on upgrade when clean epoch marker is absent and supports zero reset in Settings', async () => {
+    localStorage.setItem(
+      'stok_variants_v1',
+      JSON.stringify(createCatalogZeroVariants(DEFAULT_STORE_CODE).map((v) => ({ ...v, quantity: 9 })))
+    );
+    localStorage.setItem(
+      'stok_movements_v1',
+      JSON.stringify([
+        {
+          id: 'legacy-m1',
+          storeCode: DEFAULT_STORE_CODE,
+          variantId: null,
+          modelSnapshot: 'Galaxy S26 Ultra',
+          storageSnapshot: '512 GB',
+          colorSnapshot: 'Siyah',
+          type: 'sale',
+          delta: -3,
+          prevQty: 9,
+          newQty: 6,
+          staffName: 'Sefa',
+          createdAt: new Date().toISOString(),
+        },
+      ])
+    );
+
+    const { unmount } = render(<App />);
+    expect(screen.getByText('Henüz ürün kaydı yok')).toBeInTheDocument();
+    expect(
+      Number(screen.getByText('Toplam Adet').parentElement!.querySelectorAll('p')[1]?.textContent)
+    ).toBe(0);
+    unmount();
+
+    // Ayarlar -> Stok ve Yerel Önbelleği Sıfırla akışı tüm verileri 0 başlangıca temizlemeli
+    seedTestInventory();
+    render(<App />);
+    expect(screen.getByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stok ve Yerel Önbelleği Sıfırla' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Evet, Sıfırla' }));
+
+    expect(
+      await screen.findByText('Stok ve yerel önbellek sıfırlandı (0 başlangıç).')
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stok' }));
+    expect(screen.getByText('Henüz ürün kaydı yok')).toBeInTheDocument();
+  });
+
   it('renders seed Samsung models, decrements stock with Undo toast, and restores on "Geri Al"', async () => {
+    seedTestInventory();
     render(<App />);
 
     expect(screen.getByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
@@ -89,6 +281,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('filters inventory using Kritik and Tükendi chips with global critical threshold = 5', async () => {
+    seedTestInventory();
     render(<App />);
 
     // 6 adetlik özel bir model ekle (5'in üstünde olduğu için Kritik'te görünmemeli)
@@ -179,6 +372,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('collapses Stock model cards as accordions and orders variants by Color > GB ascending', () => {
+    seedTestInventory();
     render(<App />);
 
     const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
@@ -204,6 +398,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('supports 3 active series filters, 13-model catalog selection in AddVariantSheet, deleting a model, and 13-model sync controls', async () => {
+    seedTestInventory();
     render(<App />);
 
     // Yalnızca 3 aktif seri filtre butonu görünür olmalı
@@ -273,6 +468,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('prevents duplicate variant creation on +Ekle (even with different casing) and increments existing stock on CTA', async () => {
+    seedTestInventory();
     render(<App />);
 
     // Mevcut S26 Ultra 512 GB Siyah başlangıçta 12 adet
@@ -320,6 +516,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('records a return on undoLastAction so "Bugün Satış" decreases back down and shows unfiltered count on "Modeli Kaldır"', async () => {
+    seedTestInventory();
     render(<App />);
 
     const ultraHeaderBefore = screen.getByRole('button', { name: /Galaxy S26 Ultra/i });
@@ -423,6 +620,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('separates store transfer ("Sevk") from customer sales in Stock KPI, Movements, and reversal', async () => {
+    seedTestInventory();
     render(<App />);
 
     const salesTile = screen.getByText('Bugün Satış').parentElement!;
@@ -476,6 +674,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('supports per-variant Teknosa price tracking via PriceUpdateSheet without Toplu Yapıştır tab and shows ₺ prices only inside expanded ModelCard', async () => {
+    seedTestInventory();
     render(<App />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Teknosa fiyatlarını güncelle' }));
@@ -537,6 +736,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('enforces per-variant URL/price isolation across Model Linkleri, ModelCard inline dialog, and VariantDetailSheet', async () => {
+    seedTestInventory();
     render(<App />);
 
     // 1. Önce Galaxy S26 Ultra 512 GB Siyah için fiyat kaydet (₺99.999)
@@ -630,6 +830,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('hides row price badge completely when variant stock drops to 0, omits EAN badges, and prevents duplicate model cards while keeping 4G/5G distinct', async () => {
+    seedTestInventory();
     render(<App />);
 
     // 1. 1 adet stoklu Galaxy Note 20 Ultra ekle ve fiyat tanımla
@@ -732,6 +933,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('shows retroactive date-range & series-based sales report accordion in ReportsView and excludes Sevk from Net Satış', async () => {
+    seedTestInventory();
     render(<App />);
 
     // 1. S Serisi (Galaxy S26 Ultra 512 GB Siyah) için +1 satış yap
@@ -820,6 +1022,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('opens Hedefler tab, edits monthly targets to unlock Flagship/Mass commission, expands segments, and keeps Prim Oran Tablosu collapsed by default', async () => {
+    seedTestInventory();
     render(<App />);
 
     // 1. Bir satış (S26 Ultra) ve bir Sevk (A57 5G) yap
@@ -892,6 +1095,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('shows unread critical stock notifications (<= 5) strictly inside top-right NotificationBell dropdown without screen pop-ups', async () => {
+    seedTestInventory();
     render(<App />);
 
     // 1. Panel kapalıyken ekranda otomatik pop-up / "[Kritik Stok!]" uyarısı olmamalı
@@ -957,6 +1161,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
   });
 
   it('supports Toplu Satış inside stock deduction confirmation dialog and updates Stock KPI and Movements atomically', async () => {
+    seedTestInventory();
     render(<App />);
 
     const salesTileBefore = screen.getByText('Bugün Satış').parentElement!;

@@ -21,8 +21,8 @@ import type {
   UndoEntry,
 } from '../types/inventory';
 import {
+  createCatalogZeroVariants,
   CRITICAL_STOCK_THRESHOLD,
-  createSeedData,
   DEFAULT_STORE_CODE,
 } from '../data/seedData';
 import {
@@ -84,7 +84,38 @@ const STORAGE_KEYS = {
   pendingOps: 'stok_pending_ops_v1',
   authUser: 'stok_auth_user_v1',
   monthlyTargets: 'stok_monthly_targets_v1',
+  cleanEpoch: 'stok_clean_epoch_v2',
+  returnedIds: 'stok_returned_ids_v1',
+  readCriticalNotifs: 'stok_read_critical_notifications_v1',
 } as const;
+
+const CLEAN_EPOCH_VALUE = '2026-11-28-zero-reset';
+
+function clearCachedInventoryClientState(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.variants);
+    localStorage.removeItem(STORAGE_KEYS.movements);
+    localStorage.removeItem(STORAGE_KEYS.pendingOps);
+    localStorage.removeItem(STORAGE_KEYS.monthlyTargets);
+    localStorage.removeItem(STORAGE_KEYS.returnedIds);
+    localStorage.removeItem(STORAGE_KEYS.readCriticalNotifs);
+  } catch {
+    // Depolama erişimi kısıtlı olabilir.
+  }
+}
+
+function ensureCleanEpochInitialized(): boolean {
+  try {
+    if (localStorage.getItem(STORAGE_KEYS.cleanEpoch) === CLEAN_EPOCH_VALUE) {
+      return false;
+    }
+    clearCachedInventoryClientState();
+    localStorage.setItem(STORAGE_KEYS.cleanEpoch, CLEAN_EPOCH_VALUE);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const DEFAULT_STAFF_LIST = ['Sefa', 'Gül'];
 
@@ -199,7 +230,7 @@ export interface InventoryContextValue {
   flushPendingQueue: () => Promise<void>;
   exportJsonBackup: () => string;
   importJsonBackup: (jsonText: string) => Promise<{ ok: boolean; message: string }>;
-  resetToSeedData: () => Promise<void>;
+  resetAllDataToEmpty: () => Promise<void>;
   fetchMovementsInRange: (
     startDate: Date,
     endDate: Date
@@ -266,6 +297,8 @@ function normalizeBarcodeKey(code: string): string {
 }
 
 function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovement[] } {
+  ensureCleanEpochInitialized();
+
   const rawVariants = readStorageJson<unknown>(STORAGE_KEYS.variants);
   const rawMovements = readStorageJson<unknown>(STORAGE_KEYS.movements);
 
@@ -307,10 +340,7 @@ function loadInitialDataset(): { variants: StockVariant[]; movements: StockMovem
     };
   }
 
-  const seed = createSeedData(DEFAULT_STORE_CODE);
-  writeStorageJson(STORAGE_KEYS.variants, seed.variants);
-  writeStorageJson(STORAGE_KEYS.movements, seed.movements);
-  return seed;
+  return { variants: [], movements: [] };
 }
 
 function loadInitialStaff(): string {
@@ -908,28 +938,35 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (cancelled) {
           return;
         }
-        const [snapshot, cloudTargets] = await Promise.all([
+        const [snapshot, cloudTargetsResult] = await Promise.all([
           fetchStoreSnapshot(cloudConfig),
-          fetchMonthlyTargetsCloud(cloudConfig).catch(() => [] as MonthlyTargetConfig[]),
+          fetchMonthlyTargetsCloud(cloudConfig).then(
+            (rows) => ({ ok: true as const, rows }),
+            () => ({ ok: false as const, rows: [] as MonthlyTargetConfig[] })
+          ),
         ]);
         if (cancelled) {
           return;
         }
-        if (cloudTargets.length > 0) {
-          setMonthlyTargets((prev) => {
-            const next = { ...prev };
-            for (const t of cloudTargets) {
-              next[t.monthKey] = t;
-            }
-            writeStorageJson(STORAGE_KEYS.monthlyTargets, next);
-            return next;
-          });
+        if (cloudTargetsResult.ok) {
+          const nextTargets: Record<string, MonthlyTargetConfig> = {};
+          for (const t of cloudTargetsResult.rows) {
+            nextTargets[t.monthKey] = t;
+          }
+          writeStorageJson(STORAGE_KEYS.monthlyTargets, nextTargets);
+          setMonthlyTargets(nextTargets);
         }
-        if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
-          writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
-          writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
-          setVariants(snapshot.variants);
-          setMovements(snapshot.movements);
+        writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+        writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
+        setVariants(snapshot.variants);
+        setMovements(snapshot.movements);
+        if (snapshot.variants.length === 0 && snapshot.movements.length === 0) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.returnedIds);
+            localStorage.removeItem(STORAGE_KEYS.readCriticalNotifs);
+          } catch {
+            // Yoksay.
+          }
         }
         setSyncStatus((prev) => {
           if (prev.state === 'error' && prev.errorMessage === MISSING_MIGRATION_004_TR_MESSAGE) {
@@ -954,41 +991,36 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (cancelled) {
           return;
         }
-        const [snapshot, cloudTargets] = await Promise.all([
+        const [snapshot, cloudTargetsResult] = await Promise.all([
           fetchStoreSnapshot(cloudConfig),
-          fetchMonthlyTargetsCloud(cloudConfig).catch(() => [] as MonthlyTargetConfig[]),
+          fetchMonthlyTargetsCloud(cloudConfig).then(
+            (rows) => ({ ok: true as const, rows }),
+            () => ({ ok: false as const, rows: [] as MonthlyTargetConfig[] })
+          ),
         ]);
         if (cancelled) {
           return;
         }
-        if (cloudTargets.length > 0) {
-          setMonthlyTargets((prev) => {
-            const next = { ...prev };
-            for (const t of cloudTargets) {
-              next[t.monthKey] = t;
-            }
-            writeStorageJson(STORAGE_KEYS.monthlyTargets, next);
-            return next;
-          });
+        if (cloudTargetsResult.ok) {
+          const nextTargets: Record<string, MonthlyTargetConfig> = {};
+          for (const t of cloudTargetsResult.rows) {
+            nextTargets[t.monthKey] = t;
+          }
+          writeStorageJson(STORAGE_KEYS.monthlyTargets, nextTargets);
+          setMonthlyTargets(nextTargets);
         }
         cloudNoticeRef.current = undefined;
 
-        if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
-          writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
-          writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
-          setVariants(snapshot.variants);
-          setMovements(snapshot.movements);
-        } else if (variantsRef.current.length > 0) {
-          const synced = await uploadSeedToCloud(
-            cloudConfig,
-            variantsRef.current,
-            movementsRef.current
-          );
-          if (!cancelled) {
-            writeStorageJson(STORAGE_KEYS.variants, synced.variants);
-            writeStorageJson(STORAGE_KEYS.movements, synced.movements);
-            setVariants(synced.variants);
-            setMovements(synced.movements);
+        writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+        writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
+        setVariants(snapshot.variants);
+        setMovements(snapshot.movements);
+        if (snapshot.variants.length === 0 && snapshot.movements.length === 0) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.returnedIds);
+            localStorage.removeItem(STORAGE_KEYS.readCriticalNotifs);
+          } catch {
+            // Yoksay.
           }
         }
 
@@ -2345,22 +2377,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         cloudNoticeRef.current = undefined;
         writeStorageJson(STORAGE_KEYS.cloudConfig, normalized);
         setCloudConfig(normalized);
-        if (snapshot.variants.length > 0 || snapshot.movements.length > 0) {
-          writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
-          writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
-          setVariants(snapshot.variants);
-          setMovements(snapshot.movements);
-        } else if (variantsRef.current.length > 0) {
-          const synced = await uploadSeedToCloud(
-            normalized,
-            variantsRef.current,
-            movementsRef.current
-          );
-          writeStorageJson(STORAGE_KEYS.variants, synced.variants);
-          writeStorageJson(STORAGE_KEYS.movements, synced.movements);
-          setVariants(synced.variants);
-          setMovements(synced.movements);
-        }
+        writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+        writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
+        setVariants(snapshot.variants);
+        setMovements(snapshot.movements);
         return { ok: true };
       } catch (err) {
         const msg = formatSupabaseError(err, 'Supabase bağlantısı başarısız.');
@@ -2487,15 +2507,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     [enqueueOp, notifyLocalTabs]
   );
 
-  const resetToSeedData = useCallback(async () => {
+  const resetAllDataToEmpty = useCallback(async () => {
     const nowIso = new Date().toISOString();
-    const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
-    const seed = createSeedData(storeCode);
-    writeStorageJson(STORAGE_KEYS.variants, seed.variants);
-    writeStorageJson(STORAGE_KEYS.movements, seed.movements);
+    clearCachedInventoryClientState();
+    writeStorageJson(STORAGE_KEYS.variants, []);
+    writeStorageJson(STORAGE_KEYS.movements, []);
     writeStorageJson(STORAGE_KEYS.pendingOps, []);
-    setVariants(seed.variants);
-    setMovements(seed.movements);
+    writeStorageJson(STORAGE_KEYS.monthlyTargets, {});
+    setVariants([]);
+    setMovements([]);
+    setMonthlyTargets({});
     setUndoEntry(null);
     setPendingOps([]);
     notifyLocalTabs();
@@ -2503,7 +2524,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     const cfg = cloudConfigRef.current;
     if (cfg.enabled) {
       try {
-        const synced = await replaceStoreInventoryCloud(cfg, seed.variants, seed.movements);
+        const synced = await replaceStoreInventoryCloud(cfg, [], []);
         writeStorageJson(STORAGE_KEYS.variants, synced.variants);
         writeStorageJson(STORAGE_KEYS.movements, synced.movements);
         setVariants(synced.variants);
@@ -2514,7 +2535,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             id: generateUuid(),
             kind: 'replace_all',
             createdAt: nowIso,
-            payload: { variants: seed.variants, movements: seed.movements },
+            payload: { variants: [], movements: [] },
           });
         }
       }
@@ -2662,7 +2683,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   }> => {
     const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
     const nowIso = new Date().toISOString();
-    const seed = createSeedData(storeCode);
+    const zeroTemplateVariants = createCatalogZeroVariants(storeCode, staffRef.current || 'Sistem');
 
     const preserved: StockVariant[] = [];
     const removedIds: string[] = [];
@@ -2677,7 +2698,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }
 
     const existingModelKeys = new Set(preserved.map((v) => getModelDedupeKey(v.model)));
-    const missingSeedVariants = seed.variants.filter(
+    const missingSeedVariants = zeroTemplateVariants.filter(
       (sv) => !existingModelKeys.has(getModelDedupeKey(sv.model))
     );
 
@@ -2780,7 +2801,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     flushPendingQueue,
     exportJsonBackup,
     importJsonBackup,
-    resetToSeedData,
+    resetAllDataToEmpty,
     fetchMovementsInRange,
     monthlyTargets,
     getMonthlyTarget,
