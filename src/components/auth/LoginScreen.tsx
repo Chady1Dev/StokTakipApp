@@ -7,8 +7,8 @@ import {
   Lock,
   Mail,
   ShieldCheck,
-  Smartphone,
 } from 'lucide-react';
+import { BrandLogo } from '../common/BrandLogo';
 
 export interface LoginScreenProps {
   onSignIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
@@ -57,9 +57,7 @@ export function LoginScreen({ onSignIn, storeCode }: LoginScreenProps) {
       <div className="w-full max-w-md space-y-5">
         {/* Marka Üst Başlık */}
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="w-14 h-14 rounded-3xl bg-gradient-to-br from-[#1428A0] to-[#2962FF] dark:from-[#2962FF] dark:to-[#1D4ED8] text-white flex items-center justify-center shadow-lg shadow-[#1428A0]/25">
-            <Smartphone className="w-7 h-7" />
-          </div>
+          <BrandLogo className="w-16 h-16 rounded-3xl shadow-lg shadow-[#1428A0]/30" />
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50">
               Samsung Stok
