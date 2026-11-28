@@ -321,7 +321,7 @@ export function StockDashboard({
 
   return (
     <div className="space-y-3.5">
-      {needsActive13Sync && !active13BannerDismissed && (
+      {variants.length > 0 && needsActive13Sync && !active13BannerDismissed && (
         <div className="rounded-2xl bg-[#E8ECFA]/80 dark:bg-blue-500/15 border border-[#1428A0]/20 dark:border-blue-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
           <div className="min-w-0">
             <p className="text-xs font-extrabold text-[#1428A0] dark:text-blue-200">
@@ -504,6 +504,35 @@ export function StockDashboard({
               }}
             />
           ))}
+        </div>
+      ) : variants.length === 0 ? (
+        <div className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 p-8 text-center">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-[#E8ECFA] dark:bg-blue-500/15 text-[#1428A0] dark:text-blue-300 flex items-center justify-center">
+            <PackageX className="w-6 h-6" />
+          </div>
+          <h3 className="mt-3 text-base font-extrabold text-slate-900 dark:text-slate-100">
+            Henüz ürün kaydı yok
+          </h3>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Sıfırdan başlamaya hazırsınız. Gerçek stoklarınızı tek tek ekleyebilir veya 13 aktif Samsung modelini 0 adetle hazırlayabilirsiniz.
+          </p>
+          <div className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenAddVariant}
+              className="w-full sm:w-auto min-h-[42px] px-4 rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold active:scale-95 transition-transform"
+            >
+              İlk Ürünü Ekle
+            </button>
+            <button
+              type="button"
+              disabled={isSyncingActive13}
+              onClick={() => void handleSyncActive13Banner()}
+              className="w-full sm:w-auto min-h-[42px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold active:scale-95 transition-transform disabled:opacity-50"
+            >
+              {isSyncingActive13 ? 'Hazırlanıyor...' : '13 Aktif Modeli 0 Adetle Hazırla'}
+            </button>
+          </div>
         </div>
       ) : (
         <div className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 p-8 text-center">
