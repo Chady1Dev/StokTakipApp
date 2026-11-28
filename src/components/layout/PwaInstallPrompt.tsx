@@ -112,7 +112,7 @@ export function PwaInstallPrompt() {
               <BrandLogo className="w-7 h-7 rounded-xl shrink-0 shadow-xs" />
               <div className="min-w-0">
                 <p className="text-xs font-extrabold leading-tight truncate">
-                  Samsung Stok&apos;u uygulama olarak yükle
+                  StokApp&apos;ı uygulama olarak yükle
                 </p>
                 <p className="text-[10px] font-medium text-blue-100 leading-tight truncate">
                   Tam ekran &amp; tek dokunuşla giriş

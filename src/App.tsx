@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
+import { useBackNavigation } from './hooks/useBackNavigation';
 import { InventoryProvider, useInventory } from './store/InventoryContext';
 import type { StockVariant } from './types/inventory';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { BrandLogo } from './components/common/BrandLogo';
 import { Header } from './components/layout/Header';
-import { BottomNav, type NavTab } from './components/layout/BottomNav';
+import { BottomNav } from './components/layout/BottomNav';
 import { PwaInstallPrompt } from './components/layout/PwaInstallPrompt';
 import { UndoToast } from './components/layout/UndoToast';
 import { StockDashboard } from './components/inventory/StockDashboard';
@@ -26,11 +27,34 @@ function AppShell() {
     dismissSyncError,
     signInWithCredentials,
   } = useInventory();
-  const [activeTab, setActiveTab] = useState<NavTab>('stock');
   const [settingsFocusSection, setSettingsFocusSection] = useState<'model-links' | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<StockVariant | null>(null);
   const [addVariantOpen, setAddVariantOpen] = useState(false);
   const [priceSheetOpen, setPriceSheetOpen] = useState(false);
+
+  const isAuthenticatedApp = !cloudConfig.enabled || (!authLoading && Boolean(authUser));
+
+  const closeActiveOverlay = useCallback((): boolean => {
+    if (selectedVariant) {
+      setSelectedVariant(null);
+      return true;
+    }
+    if (addVariantOpen) {
+      setAddVariantOpen(false);
+      return true;
+    }
+    if (priceSheetOpen) {
+      setPriceSheetOpen(false);
+      return true;
+    }
+    return false;
+  }, [selectedVariant, addVariantOpen, priceSheetOpen]);
+
+  const { activeTab, navigateToTab, exitPromptVisible } = useBackNavigation({
+    enabled: isAuthenticatedApp,
+    initialTab: 'stock',
+    onCloseActiveOverlay: closeActiveOverlay,
+  });
 
   if (cloudConfig.enabled && authLoading) {
     return (
@@ -61,7 +85,7 @@ function AppShell() {
       <div className="max-w-md mx-auto min-h-screen flex flex-col relative">
         <PwaInstallPrompt />
         <Header
-          onOpenSettingsTab={() => setActiveTab('settings')}
+          onOpenSettingsTab={() => navigateToTab('settings')}
           onSelectVariant={(variant) => setSelectedVariant(variant)}
         />
 
@@ -77,7 +101,7 @@ function AppShell() {
                 {activeTab !== 'settings' && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('settings')}
+                    onClick={() => navigateToTab('settings')}
                     className="inline-flex items-center px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-extrabold active:scale-95 transition-transform"
                   >
                     Ayarlara Git
@@ -104,7 +128,7 @@ function AppShell() {
               onOpenPriceTracker={() => setPriceSheetOpen(true)}
               onOpenModelLinks={() => {
                 setSettingsFocusSection('model-links');
-                setActiveTab('settings');
+                navigateToTab('settings');
               }}
             />
           )}
@@ -121,7 +145,17 @@ function AppShell() {
 
         <UndoToast />
 
-        <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
+        {exitPromptVisible && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed left-1/2 -translate-x-1/2 bottom-20 z-50 px-4 py-2.5 rounded-full bg-slate-900/95 dark:bg-slate-100/95 text-white dark:text-slate-900 text-xs font-extrabold shadow-xl whitespace-nowrap animate-fade-in"
+          >
+            Çıkmak için geri tuşuna tekrar dokunun
+          </div>
+        )}
+
+        <BottomNav activeTab={activeTab} onSelectTab={navigateToTab} />
       </div>
 
       <VariantDetailSheet

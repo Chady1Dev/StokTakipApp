@@ -51,8 +51,8 @@ export default defineConfig({
       manifest: {
         id: '/',
         scope: '/',
-        name: 'Samsung Stok Asistanı',
-        short_name: 'Samsung Stok',
+        name: 'StokApp',
+        short_name: 'StokApp',
         description:
           'Teknosa Samsung telefon standı için canlı senkronizasyonlu stok, satış ve prim takip uygulaması',
         theme_color: '#1428A0',
