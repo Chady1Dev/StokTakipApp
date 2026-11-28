@@ -3,10 +3,9 @@
 -- ============================================================================
 -- NOT (Güvenlik Modeli):
 -- Bu şema, aynı Teknosa mağaza standında çalışan 2 kişilik özel ekip
--- (ör. mağaza kodu 'TEKNOSA-SAMSUNG-01') için hızlı, giriş ekransız (anon)
--- kullanım üzere tasarlanmıştır. Anon politikaları `stock_variants` üzerinde
--- okuma/yazmaya, `stock_movements` üzerinde ise append-only (select/insert)
--- erişimine izin verir; store_code bilgisi yalnızca `.env` üzerinden dağıtılmalıdır.
+-- (ör. mağaza kodu 'TEKNOSA-SAMSUNG-01') için Supabase Auth oturumu
+-- (`authenticated`) ve RLS ile korunur. Anon/public erişimleri kapalıdır;
+-- `stock_movements` append-only (select/insert) tutulur.
 -- ============================================================================
 
 create extension if not exists pgcrypto;
@@ -60,6 +59,36 @@ create table if not exists public.stock_movements (
 
 create index if not exists idx_stock_movements_store_created
   on public.stock_movements (store_code, created_at desc);
+
+create index if not exists idx_stock_movements_store_type_created
+  on public.stock_movements (store_code, type, created_at desc);
+
+-- Günlük seri & danışman satış özeti (PostgreSQL 15+ security_invoker)
+create or replace view public.daily_sales_summary
+with (security_invoker = true)
+as
+select
+  store_code,
+  (created_at at time zone 'Europe/Istanbul')::date as report_date,
+  case
+    when upper(model_snapshot) ~ '(FOLD|FLIP)' then 'Z Serisi'
+    when upper(model_snapshot) ~ '(^|\s)S[0-9]+' then 'S Serisi'
+    when upper(model_snapshot) ~ '(^|\s)A[0-9]+' then 'A Serisi'
+    when upper(model_snapshot) ~ '(^|\s)NOTE' then 'Note Serisi'
+    when upper(model_snapshot) ~ '(^|\s)M[0-9]+' then 'M Serisi'
+    else 'Diğer'
+  end as series,
+  staff_name,
+  sum(case when type = 'sale' then abs(delta) else 0 end)::integer as sale_units,
+  sum(case when type = 'return' then abs(delta) else 0 end)::integer as return_units,
+  sum(case when type = 'transfer' then abs(delta) else 0 end)::integer as transfer_units,
+  (
+    sum(case when type = 'sale' then abs(delta) else 0 end)
+    - sum(case when type = 'return' then abs(delta) else 0 end)
+  )::integer as net_sale_units
+from public.stock_movements
+where type in ('sale', 'return', 'transfer')
+group by 1, 2, 3, 4;
 
 -- 3. Atomik Stok Güncelleme RPC Fonksiyonu
 -- İki danışman aynı anda satış yapsa bile satır kilidi (FOR UPDATE) ile
@@ -221,7 +250,33 @@ $$;
 alter table public.stock_variants enable row level security;
 alter table public.stock_movements enable row level security;
 
-drop policy if exists "store_variants_select" on public.stock_variants;
+revoke all on public.stock_variants from public, anon;
+revoke all on public.stock_movements from public, anon;
+grant select, insert, update, delete on public.stock_variants to authenticated;
+grant select, insert on public.stock_movements to authenticated;
+grant all on public.stock_variants to service_role;
+grant all on public.stock_movements to service_role;
+
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select schemaname, tablename, policyname
+      from pg_policies
+     where schemaname = 'public'
+       and tablename in ('stock_variants', 'stock_movements')
+  loop
+    execute format(
+      'drop policy if exists %I on %I.%I',
+      pol.policyname,
+      pol.schemaname,
+      pol.tablename
+    );
+  end loop;
+end;
+$$;
+
 create policy "store_variants_select"
   on public.stock_variants for select
   to authenticated
@@ -270,7 +325,10 @@ revoke all on function public.adjust_variant_stock(
 ) from anon;
 grant execute on function public.adjust_variant_stock(
   text, uuid, integer, text, text, text, text, text
-) to authenticated;
+) to authenticated, service_role;
+
+revoke all on public.daily_sales_summary from public, anon;
+grant select on public.daily_sales_summary to authenticated, service_role;
 
 -- 6. Aylık Prim Hedefleri Tablosu (Flagship & Mass)
 create table if not exists public.monthly_targets (
@@ -286,7 +344,30 @@ create table if not exists public.monthly_targets (
 
 alter table public.monthly_targets enable row level security;
 
-drop policy if exists "monthly_targets_select" on public.monthly_targets;
+revoke all on public.monthly_targets from public, anon;
+grant select, insert, update on public.monthly_targets to authenticated;
+grant all on public.monthly_targets to service_role;
+
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select schemaname, tablename, policyname
+      from pg_policies
+     where schemaname = 'public'
+       and tablename = 'monthly_targets'
+  loop
+    execute format(
+      'drop policy if exists %I on %I.%I',
+      pol.policyname,
+      pol.schemaname,
+      pol.tablename
+    );
+  end loop;
+end;
+$$;
+
 create policy "monthly_targets_select"
   on public.monthly_targets for select
   to authenticated
