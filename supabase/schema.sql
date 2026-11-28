@@ -32,9 +32,6 @@ create table if not exists public.stock_variants (
     unique (store_code, model, storage, color_name)
 );
 
-create index if not exists idx_stock_variants_barcodes_gin
-  on public.stock_variants using gin (barcodes);
-
 create index if not exists idx_stock_variants_store_series_model
   on public.stock_variants (store_code, series, model);
 
@@ -59,6 +56,9 @@ create table if not exists public.stock_movements (
 
 create index if not exists idx_stock_movements_store_created
   on public.stock_movements (store_code, created_at desc);
+
+create index if not exists idx_stock_movements_variant_id
+  on public.stock_movements (variant_id);
 
 create index if not exists idx_stock_movements_store_type_created
   on public.stock_movements (store_code, type, created_at desc);
@@ -105,7 +105,7 @@ create or replace function public.adjust_variant_stock(
 )
 returns jsonb
 language plpgsql
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -250,8 +250,8 @@ $$;
 alter table public.stock_variants enable row level security;
 alter table public.stock_movements enable row level security;
 
-revoke all on public.stock_variants from public, anon;
-revoke all on public.stock_movements from public, anon;
+revoke all on public.stock_variants from public, anon, authenticated;
+revoke all on public.stock_movements from public, anon, authenticated;
 grant select, insert, update, delete on public.stock_variants to authenticated;
 grant select, insert on public.stock_movements to authenticated;
 grant all on public.stock_variants to service_role;
@@ -327,7 +327,7 @@ grant execute on function public.adjust_variant_stock(
   text, uuid, integer, text, text, text, text, text
 ) to authenticated, service_role;
 
-revoke all on public.daily_sales_summary from public, anon;
+revoke all on public.daily_sales_summary from public, anon, authenticated;
 grant select on public.daily_sales_summary to authenticated, service_role;
 
 -- 6. Aylık Prim Hedefleri Tablosu (Flagship & Mass)
@@ -344,7 +344,7 @@ create table if not exists public.monthly_targets (
 
 alter table public.monthly_targets enable row level security;
 
-revoke all on public.monthly_targets from public, anon;
+revoke all on public.monthly_targets from public, anon, authenticated;
 grant select, insert, update on public.monthly_targets to authenticated;
 grant all on public.monthly_targets to service_role;
 
