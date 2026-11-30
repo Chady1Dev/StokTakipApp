@@ -10,15 +10,24 @@ import {
   HardDrive,
   Info,
   Loader2,
+  Pencil,
+  RotateCcw,
   SlidersHorizontal,
   Target,
   Truck,
 } from 'lucide-react';
 import {
   ACTIVE_COMMISSION_SEGMENTS,
+  areCommissionRatesEqual,
+  COMMISSION_TIER_KEYS,
+  DEFAULT_COMMISSION_RATES,
   DEFAULT_FLAGSHIP_TARGET,
   DEFAULT_MASS_TARGET,
+  sanitizeCommissionRates,
   type ActiveCommissionCategory,
+  type ActiveCommissionSegment,
+  type CommissionRatesBySegment,
+  type CommissionTierKey,
 } from '../../data/commissionConfig';
 import { useInventory } from '../../store/InventoryContext';
 import type { StockMovement } from '../../types/inventory';
@@ -28,6 +37,20 @@ import {
 } from '../../utils/commissionEngine';
 import { formatTryPrice } from '../../utils/priceUtils';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
+
+type RateDraftMap = Record<ActiveCommissionSegment, Record<CommissionTierKey, string>>;
+
+function ratesToDrafts(rates: CommissionRatesBySegment): RateDraftMap {
+  const drafts = {} as RateDraftMap;
+  for (const cfg of ACTIVE_COMMISSION_SEGMENTS) {
+    drafts[cfg.segment] = {
+      '80': String(rates[cfg.segment]['80']),
+      '90': String(rates[cfg.segment]['90']),
+      '100': String(rates[cfg.segment]['100']),
+    };
+  }
+  return drafts;
+}
 
 function getCurrentMonthKey(): string {
   const now = new Date();
@@ -280,11 +303,61 @@ export function TargetsView() {
 
   const activeTarget = getMonthlyTarget(monthKey);
   const monthInfo = useMemo(() => getMonthBounds(monthKey), [monthKey]);
+  const savedRates = useMemo(
+    () => sanitizeCommissionRates(activeTarget.commissionRates),
+    [activeTarget.commissionRates]
+  );
+  const hasCustomRates = useMemo(
+    () => !areCommissionRatesEqual(savedRates, DEFAULT_COMMISSION_RATES),
+    [savedRates]
+  );
+
+  const [isEditingRates, setIsEditingRates] = useState(false);
+  const [rateDrafts, setRateDrafts] = useState<RateDraftMap>(() => ratesToDrafts(savedRates));
+  const [isSavingRates, setIsSavingRates] = useState(false);
+  const [rateFeedback, setRateFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     setFlagshipInput(String(activeTarget.flagshipTarget));
     setMassInput(String(activeTarget.massTarget));
   }, [activeTarget.monthKey, activeTarget.flagshipTarget, activeTarget.massTarget]);
+
+  useEffect(() => {
+    setRateDrafts(ratesToDrafts(savedRates));
+  }, [activeTarget.monthKey, savedRates]);
+
+  useEffect(() => {
+    setIsEditingRates(false);
+    setRateFeedback(null);
+  }, [monthKey]);
+
+  const liveEffectiveRates = useMemo<CommissionRatesBySegment>(() => {
+    if (!isEditingRates) {
+      return savedRates;
+    }
+    const next = {} as CommissionRatesBySegment;
+    for (const cfg of ACTIVE_COMMISSION_SEGMENTS) {
+      const segDraft = rateDrafts[cfg.segment];
+      next[cfg.segment] = {
+        '80': (() => {
+          const raw = segDraft['80'].trim();
+          if (raw === '') return 0;
+          return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : savedRates[cfg.segment]['80'];
+        })(),
+        '90': (() => {
+          const raw = segDraft['90'].trim();
+          if (raw === '') return 0;
+          return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : savedRates[cfg.segment]['90'];
+        })(),
+        '100': (() => {
+          const raw = segDraft['100'].trim();
+          if (raw === '') return 0;
+          return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : savedRates[cfg.segment]['100'];
+        })(),
+      };
+    }
+    return next;
+  }, [isEditingRates, rateDrafts, savedRates]);
 
   const loadMonth = useCallback(async () => {
     setIsLoading(true);
@@ -308,8 +381,9 @@ export function TargetsView() {
       calculateMonthlyCommission(monthMovements, {
         flagshipTarget: activeTarget.flagshipTarget,
         massTarget: activeTarget.massTarget,
+        commissionRates: liveEffectiveRates,
       }),
-    [monthMovements, activeTarget.flagshipTarget, activeTarget.massTarget]
+    [monthMovements, activeTarget.flagshipTarget, activeTarget.massTarget, liveEffectiveRates]
   );
 
   const handleSaveTargets = async (e: FormEvent) => {
@@ -350,6 +424,97 @@ export function TargetsView() {
       ...prev,
       [segmentName]: !prev[segmentName],
     }));
+  };
+
+  const handleToggleRateEdit = () => {
+    setRateFeedback(null);
+    if (isEditingRates) {
+      setRateDrafts(ratesToDrafts(savedRates));
+      setIsEditingRates(false);
+      return;
+    }
+    setRateDrafts(ratesToDrafts(savedRates));
+    setRateTableOpen(true);
+    setIsEditingRates(true);
+  };
+
+  const handleRateInputChange = (
+    segment: ActiveCommissionSegment,
+    tier: CommissionTierKey,
+    value: string
+  ) => {
+    setRateFeedback(null);
+    setRateDrafts((prev) => ({
+      ...prev,
+      [segment]: {
+        ...prev[segment],
+        [tier]: value,
+      },
+    }));
+  };
+
+  const handleCancelRateEdit = () => {
+    setRateDrafts(ratesToDrafts(savedRates));
+    setRateFeedback(null);
+    setIsEditingRates(false);
+  };
+
+  const handleResetDefaultRates = () => {
+    setRateDrafts(ratesToDrafts(DEFAULT_COMMISSION_RATES));
+    setRateFeedback(null);
+  };
+
+  const handleSaveRates = async (e: FormEvent) => {
+    e.preventDefault();
+    if (isSavingRates) {
+      return;
+    }
+
+    const parsedRates = {} as CommissionRatesBySegment;
+    for (const cfg of ACTIVE_COMMISSION_SEGMENTS) {
+      const segRates = {} as Record<CommissionTierKey, number>;
+      for (const tier of COMMISSION_TIER_KEYS) {
+        const raw = rateDrafts[cfg.segment][tier].trim();
+        if (!/^\d+$/.test(raw)) {
+          setRateFeedback({
+            ok: false,
+            message: `${cfg.segment} (%${tier}) prim tutarı 0 veya pozitif tam sayı olmalıdır.`,
+          });
+          return;
+        }
+        segRates[tier] = Number.parseInt(raw, 10);
+      }
+      parsedRates[cfg.segment] = segRates;
+    }
+
+    const nextPayload = areCommissionRatesEqual(parsedRates, DEFAULT_COMMISSION_RATES)
+      ? null
+      : parsedRates;
+
+    setIsSavingRates(true);
+    setRateFeedback(null);
+    try {
+      const res = await saveMonthlyTarget(
+        monthKey,
+        activeTarget.flagshipTarget,
+        activeTarget.massTarget,
+        nextPayload
+      );
+      if (!res.ok) {
+        setRateFeedback({
+          ok: false,
+          message: res.error || 'Prim oranları kaydedilemedi.',
+        });
+        return;
+      }
+      setRateFeedback({
+        ok: true,
+        message: `${monthInfo.label} prim oranları kaydedildi.`,
+      });
+      setIsEditingRates(false);
+    } finally {
+      setIsSavingRates(false);
+    }
   };
 
   const categoriesForTable: Array<{ category: ActiveCommissionCategory; label: string }> = [
@@ -595,57 +760,201 @@ export function TargetsView() {
         onToggleSegment={toggleSegment}
       />
 
-      {/* Prim Oran Tablosu (Varsayılan Kapalı Akordeon) */}
+      {/* Prim Oran Tablosu (Varsayılan Kapalı Akordeon + Kalem ile Düzenlenebilir) */}
       <section className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={rateTableOpen}
-          onClick={() => setRateTableOpen((prev) => !prev)}
-          className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/35 transition-colors"
-        >
-          <span className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-800 dark:text-slate-100">
-            <Info className="w-4 h-4 text-[#1428A0] dark:text-blue-400" />
-            <span>Prim Oran Tablosu (Other Cities)</span>
-          </span>
-          <ChevronDown
-            className={`w-4 h-4 text-slate-400 transition-transform ${
-              rateTableOpen ? 'rotate-180' : ''
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <button
+            type="button"
+            aria-expanded={rateTableOpen}
+            onClick={() => setRateTableOpen((prev) => !prev)}
+            className="flex-1 min-w-0 py-1 flex items-center justify-between gap-2 text-left hover:opacity-85 transition-opacity"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-800 dark:text-slate-100 min-w-0">
+              <Info className="w-4 h-4 text-[#1428A0] dark:text-blue-400 shrink-0" />
+              <span className="truncate">Prim Oran Tablosu (Other Cities)</span>
+              {hasCustomRates && (
+                <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
+                  Özel
+                </span>
+              )}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 transition-transform shrink-0 ${
+                rateTableOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleRateEdit}
+            aria-label="Prim oranlarını düzenle"
+            aria-pressed={isEditingRates}
+            title="Prim oranlarını düzenle"
+            className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 transition-colors active:scale-95 ${
+              isEditingRates
+                ? 'bg-[#1428A0] dark:bg-[#2962FF] text-white border-transparent'
+                : 'bg-slate-50 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:text-[#1428A0] dark:hover:text-blue-300'
             }`}
-          />
-        </button>
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         {rateTableOpen && (
           <div className="border-t border-slate-100 dark:border-slate-800 px-4 py-3 space-y-3">
-            {categoriesForTable.map((group) => (
-              <div key={group.category} className="space-y-1.5">
-                <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#1428A0] dark:text-blue-300">
-                  {group.label}
-                </p>
-                <div className="space-y-1.5">
-                  {ACTIVE_COMMISSION_SEGMENTS.filter((s) => s.category === group.category).map(
-                    (seg) => (
-                      <div
-                        key={seg.segment}
-                        className="rounded-xl bg-slate-50 dark:bg-[#1B2438]/60 border border-slate-200/70 dark:border-slate-800 px-3 py-2 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-extrabold text-slate-900 dark:text-slate-100">
-                            {seg.segment}
-                          </span>
-                          <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums text-[11px]">
-                            ₺{seg.ratesByTier['80']} / ₺{seg.ratesByTier['90']} / ₺
-                            {seg.ratesByTier['100']}
-                          </span>
-                        </div>
-                        <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                          {seg.models.join(' • ')}
-                        </p>
-                      </div>
-                    )
-                  )}
-                </div>
+            {rateFeedback && (
+              <div
+                role="status"
+                className={`rounded-2xl px-3 py-2 text-xs font-bold flex items-center gap-1.5 ${
+                  rateFeedback.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                    : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
+                }`}
+              >
+                {rateFeedback.ok ? (
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{rateFeedback.message}</span>
               </div>
-            ))}
+            )}
+
+            {isEditingRates ? (
+              <form onSubmit={(e) => void handleSaveRates(e)} className="space-y-3">
+                <p className="rounded-2xl bg-blue-50/80 dark:bg-blue-500/10 border border-blue-200/80 dark:border-blue-500/25 px-3 py-2 text-[11px] font-semibold text-[#1428A0] dark:text-blue-200">
+                  Yazdığınız %80 / %90 / %100 prim tutarları yukarıdaki tabloda anlık olarak
+                  çarpılır. Kalıcı olması için Oranları Kaydet&apos;e dokunun.
+                </p>
+
+                {categoriesForTable.map((group) => (
+                  <div key={group.category} className="space-y-1.5">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#1428A0] dark:text-blue-300">
+                      {group.label}
+                    </p>
+                    <div className="space-y-2">
+                      {ACTIVE_COMMISSION_SEGMENTS.filter((s) => s.category === group.category).map(
+                        (seg) => {
+                          const liveSegRates = liveEffectiveRates[seg.segment];
+                          const segDraft = rateDrafts[seg.segment];
+                          return (
+                            <div
+                              key={seg.segment}
+                              className="rounded-xl bg-slate-50 dark:bg-[#1B2438]/60 border border-slate-200/80 dark:border-slate-700 px-3 py-2.5 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-extrabold text-slate-900 dark:text-slate-100">
+                                  {seg.segment}
+                                </span>
+                                <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums text-[11px]">
+                                  ₺{liveSegRates['80']} / ₺{liveSegRates['90']} / ₺
+                                  {liveSegRates['100']}
+                                </span>
+                              </div>
+                              <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                {seg.models.join(' • ')}
+                              </p>
+
+                              <div className="grid grid-cols-3 gap-2">
+                                {COMMISSION_TIER_KEYS.map((tier) => {
+                                  const inputId = `rate-${seg.segment}-${tier}`
+                                    .toLowerCase()
+                                    .replace(/\s+/g, '-');
+                                  return (
+                                    <div key={tier}>
+                                      <label
+                                        htmlFor={inputId}
+                                        className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1 tabular-nums"
+                                      >
+                                        %{tier} (₺)
+                                      </label>
+                                      <input
+                                        id={inputId}
+                                        type="number"
+                                        min={0}
+                                        inputMode="numeric"
+                                        aria-label={`${seg.segment} %${tier} primi`}
+                                        value={segDraft[tier]}
+                                        onChange={(e) =>
+                                          handleRateInputChange(seg.segment, tier, e.target.value)
+                                        }
+                                        className="w-full min-h-[36px] px-2 rounded-lg bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-xs font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={isSavingRates}
+                    className="flex-1 min-w-[140px] min-h-[42px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{isSavingRates ? 'Kaydediliyor...' : 'Oranları Kaydet'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingRates}
+                    onClick={handleResetDefaultRates}
+                    className="min-h-[42px] px-3 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Varsayılana Sıfırla</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingRates}
+                    onClick={handleCancelRateEdit}
+                    className="min-h-[42px] px-3 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    Vazgeç
+                  </button>
+                </div>
+              </form>
+            ) : (
+              categoriesForTable.map((group) => (
+                <div key={group.category} className="space-y-1.5">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#1428A0] dark:text-blue-300">
+                    {group.label}
+                  </p>
+                  <div className="space-y-1.5">
+                    {ACTIVE_COMMISSION_SEGMENTS.filter((s) => s.category === group.category).map(
+                      (seg) => {
+                        const segRates = liveEffectiveRates[seg.segment];
+                        return (
+                          <div
+                            key={seg.segment}
+                            className="rounded-xl bg-slate-50 dark:bg-[#1B2438]/60 border border-slate-200/70 dark:border-slate-800 px-3 py-2 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-extrabold text-slate-900 dark:text-slate-100">
+                                {seg.segment}
+                              </span>
+                              <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums text-[11px]">
+                                ₺{segRates['80']} / ₺{segRates['90']} / ₺{segRates['100']}
+                              </span>
+                            </div>
+                            <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                              {seg.models.join(' • ')}
+                            </p>
+                          </div>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         )}
       </section>

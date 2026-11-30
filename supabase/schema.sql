@@ -337,10 +337,14 @@ create table if not exists public.monthly_targets (
   month_key text not null check (month_key ~ '^\d{4}-\d{2}$'),
   flagship_target integer not null default 162 check (flagship_target >= 0),
   mass_target integer not null default 200 check (mass_target >= 0),
+  commission_rates jsonb,
   updated_at timestamptz not null default now(),
   updated_by text not null default 'Sistem',
   constraint monthly_targets_store_month_key unique (store_code, month_key)
 );
+
+alter table public.monthly_targets
+  add column if not exists commission_rates jsonb;
 
 alter table public.monthly_targets enable row level security;
 

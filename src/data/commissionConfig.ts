@@ -11,6 +11,13 @@ export type ActiveCommissionSegment =
 
 export type CommissionTierKey = '80' | '90' | '100';
 
+export const COMMISSION_TIER_KEYS: readonly CommissionTierKey[] = ['80', '90', '100'] as const;
+
+export type CommissionRatesBySegment = Record<
+  ActiveCommissionSegment,
+  Record<CommissionTierKey, number>
+>;
+
 export const DEFAULT_FLAGSHIP_TARGET = 162;
 export const DEFAULT_MASS_TARGET = 200;
 
@@ -59,6 +66,60 @@ export const ACTIVE_COMMISSION_SEGMENTS: readonly CommissionSegmentConfig[] = [
     ratesByTier: { '80': 20, '90': 30, '100': 40 },
   },
 ] as const;
+
+export const DEFAULT_COMMISSION_RATES: CommissionRatesBySegment = {
+  Foldable: { '80': 250, '90': 350, '100': 500 },
+  'Flagship High': { '80': 175, '90': 225, '100': 350 },
+  'Flagship Low': { '80': 100, '90': 140, '100': 200 },
+  'Mass High': { '80': 30, '90': 40, '100': 60 },
+  'Mass Low': { '80': 20, '90': 30, '100': 40 },
+};
+
+export function sanitizeCommissionRates(raw: unknown): CommissionRatesBySegment {
+  const source =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+
+  const result = {} as CommissionRatesBySegment;
+
+  for (const cfg of ACTIVE_COMMISSION_SEGMENTS) {
+    const segRaw =
+      source &&
+      source[cfg.segment] &&
+      typeof source[cfg.segment] === 'object' &&
+      !Array.isArray(source[cfg.segment])
+        ? (source[cfg.segment] as Record<string, unknown>)
+        : null;
+
+    const defaults = DEFAULT_COMMISSION_RATES[cfg.segment];
+    const segRates = {} as Record<CommissionTierKey, number>;
+
+    for (const tier of COMMISSION_TIER_KEYS) {
+      const val = segRaw ? segRaw[tier] : undefined;
+      const num = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+      segRates[tier] = Number.isFinite(num) && num >= 0 ? Math.round(num) : defaults[tier];
+    }
+
+    result[cfg.segment] = segRates;
+  }
+
+  return result;
+}
+
+export function areCommissionRatesEqual(
+  a: CommissionRatesBySegment,
+  b: CommissionRatesBySegment
+): boolean {
+  for (const cfg of ACTIVE_COMMISSION_SEGMENTS) {
+    for (const tier of COMMISSION_TIER_KEYS) {
+      if (a[cfg.segment][tier] !== b[cfg.segment][tier]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 const SEGMENT_BY_MODEL_KEY = new Map<string, CommissionSegmentConfig>();
 for (const config of ACTIVE_COMMISSION_SEGMENTS) {
