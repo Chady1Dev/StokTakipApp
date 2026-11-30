@@ -36,7 +36,7 @@ import {
   getModelDedupeKey,
   isActiveCatalogModel,
 } from '../data/samsungCatalog';
-import { canonicalizeColorName, normalizeTurkish } from '../utils/colors';
+import { canonicalizeColorName, normalizeTurkish, resolveColorHex } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 import {
   sanitizeNonNegativeInt,
@@ -1703,12 +1703,20 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           : undefined
         : existing.priceUpdatedAt;
 
+      const nextColorHex =
+        patch.colorHex !== undefined
+          ? patch.colorHex
+          : patch.colorName !== undefined
+            ? resolveColorHex(nextColorName)
+            : existing.colorHex;
+
       const updated: StockVariant = {
         ...existing,
         ...patch,
         model: nextModel,
         storage: nextStorage,
         colorName: nextColorName,
+        colorHex: nextColorHex,
         quantity: nextQty,
         minStock: nextMinStock,
         teknosaPrice: nextTeknosaPrice,
