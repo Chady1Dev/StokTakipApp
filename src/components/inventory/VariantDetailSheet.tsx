@@ -1,7 +1,17 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { Check, ExternalLink, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
 import type { MovementType, StockVariant } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
+import { SAMSUNG_VARIANT_COLOR_PALETTE } from '../../utils/colors';
 import {
   buildTeknosaSearchUrl,
   formatPriceFreshness,
@@ -11,6 +21,9 @@ import {
 } from '../../utils/priceUtils';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
 import { CRITICAL_STOCK_THRESHOLD } from '../../data/seedData';
+
+const LONG_PRESS_MS = 400;
+const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
 
 export interface VariantDetailSheetProps {
   variant: StockVariant | null;
@@ -38,6 +51,10 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
 
   const [qtyDraft, setQtyDraft] = useState<string>('0');
   const [minStockDraft, setMinStockDraft] = useState<string>(String(CRITICAL_STOCK_THRESHOLD));
+  const [colorDraft, setColorDraft] = useState<string>('');
+  const [colorHexDraft, setColorHexDraft] = useState<string>('#64748B');
+  const [colorPickerOpen, setColorPickerOpen] = useState(false);
+  const [isPressingColor, setIsPressingColor] = useState(false);
   const [priceDraft, setPriceDraft] = useState<string>('');
   const [urlDraft, setUrlDraft] = useState<string>('');
   const [priceSavedFeedback, setPriceSavedFeedback] = useState(false);
@@ -45,6 +62,29 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [numberError, setNumberError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
+  const [isSavingOnClose, setIsSavingOnClose] = useState(false);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pressOriginRef.current = null;
+    setIsPressingColor(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (variant && !variants.some((v) => v.id === variant.id)) {
@@ -61,7 +101,19 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
     setSavedFeedback(false);
     setNumberError(null);
     setConfirmDelete(false);
-  }, [liveVariant?.id]);
+    setColorPickerOpen(false);
+    setShowUnsavedConfirm(false);
+    setIsSavingOnClose(false);
+    clearLongPressTimer();
+  }, [liveVariant?.id, clearLongPressTimer]);
+
+  useEffect(() => {
+    if (!liveVariant) {
+      return;
+    }
+    setColorDraft(liveVariant.colorName);
+    setColorHexDraft(liveVariant.colorHex);
+  }, [liveVariant?.id, liveVariant?.colorName, liveVariant?.colorHex]);
 
   useEffect(() => {
     if (!liveVariant) {
@@ -85,18 +137,57 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
     setUrlDraft(liveVariant.teknosaUrl ?? '');
   }, [liveVariant?.id, liveVariant?.teknosaPrice, liveVariant?.teknosaUrl]);
 
+  const isColorDirty = Boolean(liveVariant && colorDraft !== liveVariant.colorName);
+  const isNumbersDirty = Boolean(
+    liveVariant &&
+      (qtyDraft.trim() !== String(liveVariant.quantity) ||
+        minStockDraft.trim() !== String(liveVariant.minStock))
+  );
+  const isPriceValueDirty = (() => {
+    if (!liveVariant) {
+      return false;
+    }
+    const trimmedPrice = priceDraft.trim();
+    if (!trimmedPrice) {
+      return liveVariant.teknosaPrice !== undefined;
+    }
+    const parsedDraftPrice = parseTryPriceInput(trimmedPrice);
+    return parsedDraftPrice === null || parsedDraftPrice !== liveVariant.teknosaPrice;
+  })();
+  const isUrlValueDirty = Boolean(
+    liveVariant && urlDraft.trim() !== (liveVariant.teknosaUrl ?? '').trim()
+  );
+  const isPriceSectionDirty = isPriceValueDirty || isUrlValueDirty;
+  const hasUnsavedChanges = isColorDirty || isNumbersDirty || isPriceSectionDirty;
+
+  const handleRequestClose = useCallback(() => {
+    clearLongPressTimer();
+    if (!hasUnsavedChanges) {
+      onClose();
+      return;
+    }
+    setColorPickerOpen(false);
+    setShowUnsavedConfirm(true);
+  }, [clearLongPressTimer, hasUnsavedChanges, onClose]);
+
   useEffect(() => {
     if (!liveVariant) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        if (showUnsavedConfirm) {
+          setShowUnsavedConfirm(false);
+        } else if (colorPickerOpen) {
+          setColorPickerOpen(false);
+        } else {
+          handleRequestClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [liveVariant, onClose]);
+  }, [liveVariant, showUnsavedConfirm, colorPickerOpen, handleRequestClose]);
 
   const recentMovements = useMemo(() => {
     if (!liveVariant) {
@@ -111,19 +202,119 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
 
   const parsedQty = sanitizeNonNegativeInt(qtyDraft.trim(), 0);
 
-  const handleSaveNumbers = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleColorPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) {
+      return;
+    }
+    clearLongPressTimer();
+    pressOriginRef.current = { x: e.clientX, y: e.clientY };
+    setIsPressingColor(true);
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      pressOriginRef.current = null;
+      setIsPressingColor(false);
+      setColorPickerOpen((open) => !open);
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          // Vibration API optional on desktop/unsupported browsers
+        }
+      }
+    }, LONG_PRESS_MS);
+  };
+
+  const handleColorPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = pressOriginRef.current;
+    if (!origin) {
+      return;
+    }
+    if (
+      Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > LONG_PRESS_MOVE_THRESHOLD_PX
+    ) {
+      clearLongPressTimer();
+    }
+  };
+
+  const handleColorKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      clearLongPressTimer();
+      setColorPickerOpen((open) => !open);
+    }
+  };
+
+  const handleSelectColor = (name: string, hex: string) => {
+    setColorDraft(name);
+    setColorHexDraft(hex);
+    setNumberError(null);
+    setSavedFeedback(false);
+    setColorPickerOpen(false);
+  };
+
+  const validateNumbersDraft = (): { quantity: number; minStock: number } | null => {
     const qtyTrim = qtyDraft.trim();
     const minTrim = minStockDraft.trim();
     if (!/^\d+$/.test(qtyTrim) || !/^\d+$/.test(minTrim)) {
       setNumberError('Stok adedi ve kritik eşik geçerli tam sayı olmalıdır.');
+      return null;
+    }
+    return {
+      quantity: sanitizeNonNegativeInt(qtyTrim, 0),
+      minStock: sanitizeNonNegativeInt(minTrim, 0),
+    };
+  };
+
+  const validatePriceDraft = ():
+    | { ok: true; patch: Partial<Omit<StockVariant, 'id' | 'storeCode'>> }
+    | { ok: false } => {
+    const trimmedPrice = priceDraft.trim();
+    let parsedPrice: number | null = null;
+    if (trimmedPrice) {
+      const candidate = parseTryPriceInput(trimmedPrice);
+      if (candidate === null) {
+        setPriceError('Geçerli bir TL fiyatı girin (ör. 89.999) veya temizlemek için boş bırakın.');
+        return { ok: false };
+      }
+      parsedPrice = candidate;
+    }
+
+    const trimmedUrl = urlDraft.trim();
+    let safeUrl: string | undefined;
+    if (trimmedUrl) {
+      safeUrl = sanitizeTeknosaUrl(trimmedUrl);
+      if (!safeUrl) {
+        setPriceError('Teknosa linki yalnızca https://www.teknosa.com/... adreslerinden olmalıdır.');
+        return { ok: false };
+      }
+    }
+
+    const shouldClearExistingUrl = !trimmedUrl && Boolean(liveVariant.teknosaUrl);
+    return {
+      ok: true,
+      patch: {
+        teknosaPrice: parsedPrice ?? undefined,
+        ...(trimmedUrl
+          ? { teknosaUrl: safeUrl }
+          : shouldClearExistingUrl
+            ? { teknosaUrl: undefined }
+            : {}),
+      },
+    };
+  };
+
+  const handleSaveNumbers = async (e: FormEvent) => {
+    e.preventDefault();
+    const nums = validateNumbersDraft();
+    if (!nums) {
       return;
     }
 
     setNumberError(null);
     const res = await updateVariant(liveVariant.id, {
-      quantity: sanitizeNonNegativeInt(qtyTrim, 0),
-      minStock: sanitizeNonNegativeInt(minTrim, 0),
+      quantity: nums.quantity,
+      minStock: nums.minStock,
+      ...(isColorDirty ? { colorName: colorDraft, colorHex: colorHexDraft } : {}),
     });
     if (!res.ok) {
       setNumberError(res.error);
@@ -135,37 +326,13 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
 
   const handleSavePrice = async (e: FormEvent) => {
     e.preventDefault();
-    const trimmedPrice = priceDraft.trim();
-    let parsedPrice: number | null = null;
-    if (trimmedPrice) {
-      const candidate = parseTryPriceInput(trimmedPrice);
-      if (candidate === null) {
-        setPriceError('Geçerli bir TL fiyatı girin (ör. 89.999) veya temizlemek için boş bırakın.');
-        return;
-      }
-      parsedPrice = candidate;
-    }
-
-    const trimmedUrl = urlDraft.trim();
-    let safeUrl: string | undefined;
-    if (trimmedUrl) {
-      safeUrl = sanitizeTeknosaUrl(trimmedUrl);
-      if (!safeUrl) {
-        setPriceError('Teknosa linki yalnızca https://www.teknosa.com/... adreslerinden olmalıdır.');
-        return;
-      }
+    const validated = validatePriceDraft();
+    if (!validated.ok) {
+      return;
     }
 
     setPriceError(null);
-    const shouldClearExistingUrl = !trimmedUrl && Boolean(liveVariant.teknosaUrl);
-    const res = await updateVariant(liveVariant.id, {
-      teknosaPrice: parsedPrice ?? undefined,
-      ...(trimmedUrl
-        ? { teknosaUrl: safeUrl }
-        : shouldClearExistingUrl
-          ? { teknosaUrl: undefined }
-          : {}),
-    });
+    const res = await updateVariant(liveVariant.id, validated.patch);
     if (!res.ok) {
       setPriceError(res.error);
       return;
@@ -173,6 +340,52 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
 
     setPriceSavedFeedback(true);
     window.setTimeout(() => setPriceSavedFeedback(false), 1800);
+  };
+
+  const handleSaveAndClose = async () => {
+    const combinedPatch: Partial<Omit<StockVariant, 'id' | 'storeCode'>> = {};
+
+    if (isColorDirty || isNumbersDirty) {
+      const nums = validateNumbersDraft();
+      if (!nums) {
+        setShowUnsavedConfirm(false);
+        return;
+      }
+      combinedPatch.quantity = nums.quantity;
+      combinedPatch.minStock = nums.minStock;
+      if (isColorDirty) {
+        combinedPatch.colorName = colorDraft;
+        combinedPatch.colorHex = colorHexDraft;
+      }
+    }
+
+    if (isPriceSectionDirty) {
+      const validated = validatePriceDraft();
+      if (!validated.ok) {
+        setShowUnsavedConfirm(false);
+        return;
+      }
+      Object.assign(combinedPatch, validated.patch);
+    }
+
+    setNumberError(null);
+    setPriceError(null);
+    setIsSavingOnClose(true);
+    const res = await updateVariant(liveVariant.id, combinedPatch);
+    setIsSavingOnClose(false);
+
+    if (!res.ok) {
+      if (isColorDirty || isNumbersDirty) {
+        setNumberError(res.error);
+      } else {
+        setPriceError(res.error);
+      }
+      setShowUnsavedConfirm(false);
+      return;
+    }
+
+    setShowUnsavedConfirm(false);
+    onClose();
   };
 
   const handleDelete = async () => {
@@ -193,12 +406,18 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
     });
   })();
 
+  const dirtySectionLabels = [
+    isColorDirty ? 'Renk' : null,
+    isNumbersDirty ? 'Stok / Kritik Eşik' : null,
+    isPriceSectionDirty ? 'Teknosa Fiyatı / Linki' : null,
+  ].filter((label): label is string => label !== null);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`${liveVariant.model} ${liveVariant.colorName} detayları`}
-      onClick={onClose}
+      onClick={handleRequestClose}
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 backdrop-blur-xs animate-fade-in"
     >
       <div
@@ -209,10 +428,30 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
 
         {/* Başlık */}
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <div
+            role="button"
+            tabIndex={0}
+            data-testid="variant-color-trigger"
+            aria-label="Rengi değiştirmek için basılı tutun"
+            aria-expanded={colorPickerOpen}
+            onPointerDown={handleColorPointerDown}
+            onPointerMove={handleColorPointerMove}
+            onPointerUp={clearLongPressTimer}
+            onPointerLeave={clearLongPressTimer}
+            onPointerCancel={clearLongPressTimer}
+            onKeyDown={handleColorKeyDown}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`flex items-center gap-3 min-w-0 rounded-2xl p-1 -m-1 cursor-pointer select-none touch-manipulation transition-colors ${
+              isPressingColor ? 'bg-slate-100/90 dark:bg-[#1B2438]' : ''
+            }`}
+          >
             <span
-              className="w-10 h-10 rounded-full shrink-0 ring-2 ring-black/10 dark:ring-white/20 shadow-inner"
-              style={{ backgroundColor: liveVariant.colorHex }}
+              className={`w-10 h-10 rounded-full shrink-0 ring-2 shadow-inner transition-transform duration-150 ${
+                isPressingColor
+                  ? 'scale-95 ring-[#1428A0] dark:ring-[#60A5FA]'
+                  : 'ring-black/10 dark:ring-white/20'
+              }`}
+              style={{ backgroundColor: colorHexDraft }}
             />
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-wide text-[#1428A0] dark:text-[#60A5FA]">
@@ -221,22 +460,88 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
               <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-50 truncate">
                 {liveVariant.model}
               </h2>
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
-                {liveVariant.colorName}
-                {liveVariant.skuCode ? ` • ${liveVariant.skuCode}` : ''}
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate flex items-center gap-1.5">
+                <span className="truncate">
+                  {colorDraft}
+                  {liveVariant.skuCode ? ` • ${liveVariant.skuCode}` : ''}
+                </span>
+                {isColorDirty ? (
+                  <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                    Yeni renk
+                  </span>
+                ) : (
+                  <span className="shrink-0 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                    • basılı tut
+                  </span>
+                )}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             aria-label="Kapat"
             className="min-w-[42px] min-h-[42px] rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Basılı Tutunca Açılan Samsung Renk Paneli (A-Z) */}
+        {colorPickerOpen && (
+          <div
+            data-testid="variant-color-picker"
+            role="region"
+            aria-label="Samsung renk seçenekleri"
+            className="mt-3 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 p-3 shadow-sm"
+          >
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div>
+                <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                  Renk Seç (A–Z)
+                </p>
+                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                  Seçim sonrası aşağıdaki Kaydet butonuna dokunun
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setColorPickerOpen(false)}
+                aria-label="Renk listesini kapat"
+                className="w-7 h-7 rounded-full bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto grid grid-cols-2 gap-1.5 pr-1">
+              {SAMSUNG_VARIANT_COLOR_PALETTE.map((option) => {
+                const isSelected = colorDraft === option.name;
+                return (
+                  <button
+                    key={option.name}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectColor(option.name, option.hex)}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl text-left text-xs font-bold border transition-colors ${
+                      isSelected
+                        ? 'bg-[#1428A0]/10 dark:bg-[#2962FF]/20 border-[#1428A0] dark:border-[#60A5FA] text-[#1428A0] dark:text-blue-200'
+                        : 'bg-white dark:bg-[#131A2A] border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E293B]'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                      style={{ backgroundColor: option.hex }}
+                    />
+                    <span className="truncate flex-1">{option.name}</span>
+                    {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
           Son güncelleme: <span className="font-semibold">{liveVariant.updatedBy}</span>
@@ -517,6 +822,61 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
           )}
         </div>
       </div>
+
+      {/* Kaydedilmemiş Değişiklikler Onayı */}
+      {showUnsavedConfirm && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Değişiklikler kaydedilsin mi?"
+          onClick={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 px-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 p-5 shadow-2xl space-y-4">
+            <div className="space-y-1.5">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-50">
+                Değişiklikler kaydedilsin mi?
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Kaydetmediğiniz düzenlemeler var:{' '}
+                <span className="font-bold text-slate-800 dark:text-slate-100">
+                  {dirtySectionLabels.join(', ')}.
+                </span>
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={isSavingOnClose}
+                onClick={() => void handleSaveAndClose()}
+                className="w-full min-h-[44px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold disabled:opacity-60"
+              >
+                {isSavingOnClose ? 'Kaydediliyor...' : 'Kaydet ve Çık'}
+              </button>
+              <button
+                type="button"
+                disabled={isSavingOnClose}
+                onClick={() => {
+                  setShowUnsavedConfirm(false);
+                  onClose();
+                }}
+                className="w-full min-h-[42px] rounded-2xl bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 text-xs font-extrabold disabled:opacity-60"
+              >
+                Kaydetmeden Çık
+              </button>
+              <button
+                type="button"
+                disabled={isSavingOnClose}
+                onClick={() => setShowUnsavedConfirm(false)}
+                className="w-full min-h-[40px] rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-xs font-bold disabled:opacity-60"
+              >
+                Vazgeç
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
