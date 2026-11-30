@@ -1,3 +1,5 @@
+import type { CommissionRatesBySegment } from '../data/commissionConfig';
+
 export type SeriesName =
   | 'S Serisi'
   | 'A Serisi'
@@ -115,6 +117,7 @@ export interface MonthlyTargetConfig {
   monthKey: string;
   flagshipTarget: number;
   massTarget: number;
+  commissionRates?: CommissionRatesBySegment;
   updatedAt: string;
   updatedBy: string;
 }

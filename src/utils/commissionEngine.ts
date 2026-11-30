@@ -1,8 +1,10 @@
 import {
   ACTIVE_COMMISSION_SEGMENTS,
   resolveCommissionSegment,
+  sanitizeCommissionRates,
   type ActiveCommissionCategory,
   type ActiveCommissionSegment,
+  type CommissionRatesBySegment,
   type CommissionTierKey,
 } from '../data/commissionConfig';
 import { canonicalizeModelName, getModelDedupeKey } from '../data/samsungCatalog';
@@ -63,6 +65,7 @@ function buildCategorySummary(
   category: ActiveCommissionCategory,
   label: string,
   rawTarget: number,
+  resolvedRates: CommissionRatesBySegment,
   segmentModelsMap: Map<
     ActiveCommissionSegment,
     Map<string, { displayName: string; net: number }>
@@ -125,18 +128,19 @@ function buildCategorySummary(
 
   const segments: SegmentCommissionBreakdown[] = preliminarySegments.map(
     ({ cfg, netSold: segNet, modelBreakdown }) => {
-      const activeRate = activeTier ? cfg.ratesByTier[activeTier] : 0;
+      const ratesByTier = resolvedRates[cfg.segment];
+      const activeRate = activeTier ? ratesByTier[activeTier] : 0;
       return {
         category: cfg.category,
         segment: cfg.segment,
         models: cfg.models,
-        ratesByTier: cfg.ratesByTier,
+        ratesByTier,
         netSold: segNet,
         activeRate,
         earnedCommission: segNet * activeRate,
-        projectedAt80: segNet * cfg.ratesByTier['80'],
-        projectedAt90: segNet * cfg.ratesByTier['90'],
-        projectedAt100: segNet * cfg.ratesByTier['100'],
+        projectedAt80: segNet * ratesByTier['80'],
+        projectedAt90: segNet * ratesByTier['90'],
+        projectedAt100: segNet * ratesByTier['100'],
         modelBreakdown,
       };
     }
@@ -169,8 +173,13 @@ function buildCategorySummary(
  */
 export function calculateMonthlyCommission(
   movements: StockMovement[],
-  targets: { flagshipTarget: number; massTarget: number }
+  targets: {
+    flagshipTarget: number;
+    massTarget: number;
+    commissionRates?: Partial<CommissionRatesBySegment>;
+  }
 ): MonthlyCommissionReport {
+  const resolvedRates = sanitizeCommissionRates(targets.commissionRates);
   const segmentModelsMap = new Map<
     ActiveCommissionSegment,
     Map<string, { displayName: string; net: number }>
@@ -235,9 +244,16 @@ export function calculateMonthlyCommission(
     'FLAGSHIP',
     'FLAGSHIP',
     targets.flagshipTarget,
+    resolvedRates,
     segmentModelsMap
   );
-  const mass = buildCategorySummary('MASS', 'MASS', targets.massTarget, segmentModelsMap);
+  const mass = buildCategorySummary(
+    'MASS',
+    'MASS',
+    targets.massTarget,
+    resolvedRates,
+    segmentModelsMap
+  );
 
   const staffContributions = Array.from(staffMap.values())
     .map((entry) => {

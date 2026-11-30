@@ -249,4 +249,36 @@ describe('commissionConfig & commissionEngine', () => {
     expect(massAfterReturn.mass.activeTier).toBe('90');
     expect(massAfterReturn.mass.earnedCommission).toBe(29 * 40 + 70 * 30);
   });
+
+  it('recalculates earned and projected commissions dynamically using custom commissionRates overrides', () => {
+    const moves: StockMovement[] = [
+      makeMovement({ id: 'c1', modelSnapshot: 'Galaxy Z Fold8', delta: -2 }),
+      makeMovement({ id: 'c2', modelSnapshot: 'Galaxy S26 Ultra', delta: -8 }),
+      makeMovement({ id: 'c3', modelSnapshot: 'Galaxy A57 5G', delta: -5 }),
+    ];
+
+    const custom = calculateMonthlyCommission(moves, {
+      flagshipTarget: 10,
+      massTarget: 5,
+      commissionRates: {
+        Foldable: { '80': 300, '90': 450, '100': 700 },
+        'Flagship High': { '80': 200, '90': 300, '100': 500 },
+        'Mass High': { '80': 50, '90': 75, '100': 100 },
+      },
+    });
+
+    expect(custom.flagship.activeTier).toBe('100');
+    expect(custom.flagship.earnedCommission).toBe(2 * 700 + 8 * 500);
+    expect(custom.flagship.projectedAt80).toBe(2 * 300 + 8 * 200);
+    expect(custom.flagship.projectedAt90).toBe(2 * 450 + 8 * 300);
+    expect(custom.mass.activeTier).toBe('100');
+    expect(custom.mass.earnedCommission).toBe(5 * 100);
+    expect(custom.totalEarnedCommission).toBe(2 * 700 + 8 * 500 + 5 * 100);
+    // Unspecified segments safely retain defaults
+    expect(custom.flagship.segments.find((s) => s.segment === 'Flagship Low')?.ratesByTier).toEqual({
+      '80': 100,
+      '90': 140,
+      '100': 200,
+    });
+  });
 });

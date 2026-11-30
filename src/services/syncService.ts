@@ -10,6 +10,7 @@ import type {
   SyncStatus,
 } from '../types/inventory';
 import { DEFAULT_STORE_CODE } from '../data/seedData';
+import { sanitizeCommissionRates } from '../data/commissionConfig';
 import { normalizeTurkish } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 
@@ -518,6 +519,7 @@ interface MonthlyTargetRow {
   month_key: string;
   flagship_target: number;
   mass_target: number;
+  commission_rates?: unknown;
   updated_at: string;
   updated_by: string;
 }
@@ -525,11 +527,19 @@ interface MonthlyTargetRow {
 export const MISSING_MIGRATION_006_TR_MESSAGE =
   "Supabase veritabanında 006_monthly_targets.sql migrasyonu henüz çalıştırılmamış. Lütfen Supabase SQL Editor'da çalıştırın.";
 
+function isUndefinedColumnError(error: { code?: string; message?: string }): boolean {
+  return (
+    error.code === '42703' ||
+    Boolean(error.message && error.message.toLowerCase().includes('commission_rates'))
+  );
+}
+
 function rowToMonthlyTarget(row: MonthlyTargetRow): MonthlyTargetConfig {
   return {
     monthKey: row.month_key,
     flagshipTarget: Math.max(0, Math.round(row.flagship_target)),
     massTarget: Math.max(0, Math.round(row.mass_target)),
+    ...(row.commission_rates ? { commissionRates: sanitizeCommissionRates(row.commission_rates) } : {}),
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
   };
@@ -541,11 +551,27 @@ export async function fetchMonthlyTargetsCloud(
   const client = getSupabaseClient(config);
   const { data, error } = await client
     .from('monthly_targets')
-    .select('store_code, month_key, flagship_target, mass_target, updated_at, updated_by')
+    .select(
+      'store_code, month_key, flagship_target, mass_target, commission_rates, updated_at, updated_by'
+    )
     .eq('store_code', config.storeCode)
     .order('month_key', { ascending: false });
 
   if (error) {
+    if (isUndefinedColumnError(error)) {
+      const legacy = await client
+        .from('monthly_targets')
+        .select('store_code, month_key, flagship_target, mass_target, updated_at, updated_by')
+        .eq('store_code', config.storeCode)
+        .order('month_key', { ascending: false });
+      if (legacy.error) {
+        if (isMissingTableError(legacy.error)) {
+          return [];
+        }
+        throw toSyncError('Aylık hedefler okunamadı', legacy.error);
+      }
+      return ((legacy.data ?? []) as MonthlyTargetRow[]).map(rowToMonthlyTarget);
+    }
     if (isMissingTableError(error)) {
       return [];
     }
@@ -560,23 +586,48 @@ export async function upsertMonthlyTargetCloud(
   target: MonthlyTargetConfig
 ): Promise<MonthlyTargetConfig> {
   const client = getSupabaseClient(config);
+  const basePayload = {
+    store_code: config.storeCode,
+    month_key: target.monthKey,
+    flagship_target: Math.max(0, Math.round(target.flagshipTarget)),
+    mass_target: Math.max(0, Math.round(target.massTarget)),
+    updated_at: target.updatedAt,
+    updated_by: target.updatedBy,
+  };
+
   const { data, error } = await client
     .from('monthly_targets')
     .upsert(
       {
-        store_code: config.storeCode,
-        month_key: target.monthKey,
-        flagship_target: Math.max(0, Math.round(target.flagshipTarget)),
-        mass_target: Math.max(0, Math.round(target.massTarget)),
-        updated_at: target.updatedAt,
-        updated_by: target.updatedBy,
+        ...basePayload,
+        commission_rates: target.commissionRates ?? null,
       },
       { onConflict: 'store_code,month_key' }
     )
-    .select('store_code, month_key, flagship_target, mass_target, updated_at, updated_by')
+    .select(
+      'store_code, month_key, flagship_target, mass_target, commission_rates, updated_at, updated_by'
+    )
     .single();
 
   if (error) {
+    if (isUndefinedColumnError(error)) {
+      const legacy = await client
+        .from('monthly_targets')
+        .upsert(basePayload, { onConflict: 'store_code,month_key' })
+        .select('store_code, month_key, flagship_target, mass_target, updated_at, updated_by')
+        .single();
+      if (legacy.error) {
+        if (isMissingTableError(legacy.error)) {
+          throw new SyncServiceError(MISSING_MIGRATION_006_TR_MESSAGE, {
+            code: legacy.error.code ?? 'PGRST205',
+            status: 404,
+            retryable: false,
+          });
+        }
+        throw toSyncError('Aylık hedef kaydedilemedi', legacy.error);
+      }
+      return rowToMonthlyTarget(legacy.data as MonthlyTargetRow);
+    }
     if (isMissingTableError(error)) {
       throw new SyncServiceError(MISSING_MIGRATION_006_TR_MESSAGE, {
         code: error.code ?? 'PGRST205',
