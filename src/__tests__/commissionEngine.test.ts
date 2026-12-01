@@ -281,4 +281,52 @@ describe('commissionConfig & commissionEngine', () => {
       '100': 200,
     });
   });
+
+  it('computes dynamic thresholds and unlocked tiers when custom tierPercentages are supplied', () => {
+    // Flagship target 100, sold 75 -> default 80% wouldn't unlock, but 75/85/100 unlocks tier 1
+    // Mass target 100, sold 80 -> default 80% unlocks tier 1, but 70/80/95 unlocks tier 2
+    const moves: StockMovement[] = [
+      makeMovement({ id: 'tp1', modelSnapshot: 'Galaxy S26 Ultra', delta: -75 }),
+      makeMovement({ id: 'tp2', modelSnapshot: 'Galaxy A57 5G', delta: -80 }),
+    ];
+
+    const res = calculateMonthlyCommission(moves, {
+      flagshipTarget: 100,
+      massTarget: 100,
+      tierPercentages: {
+        FLAGSHIP: { '80': 75, '90': 85, '100': 100 },
+        MASS: { '80': 70, '90': 80, '100': 95 },
+      },
+    });
+
+    expect(res.flagship.tierPercentages).toEqual({ '80': 75, '90': 85, '100': 100 });
+    expect(res.flagship.threshold80).toBe(75);
+    expect(res.flagship.threshold90).toBe(85);
+    expect(res.flagship.threshold100).toBe(100);
+    expect(res.flagship.activeTier).toBe('80');
+    expect(res.flagship.nextTier).toBe('90');
+    expect(res.flagship.remainingToNextTier).toBe(10);
+    expect(res.flagship.earnedCommission).toBe(75 * 175);
+
+    expect(res.mass.tierPercentages).toEqual({ '80': 70, '90': 80, '100': 95 });
+    expect(res.mass.threshold80).toBe(70);
+    expect(res.mass.threshold90).toBe(80);
+    expect(res.mass.threshold100).toBe(95);
+    expect(res.mass.activeTier).toBe('90');
+    expect(res.mass.nextTier).toBe('100');
+    expect(res.mass.remainingToNextTier).toBe(15);
+    expect(res.mass.earnedCommission).toBe(80 * 40);
+
+    // Invalid (non-ascending) tierPercentages safely fall back to 80/90/100
+    const fallback = calculateMonthlyCommission(moves, {
+      flagshipTarget: 100,
+      massTarget: 100,
+      tierPercentages: {
+        FLAGSHIP: { '80': 90, '90': 80, '100': 100 },
+        MASS: { '80': 70, '90': 80, '100': 95 },
+      },
+    });
+    expect(fallback.flagship.tierPercentages).toEqual({ '80': 80, '90': 90, '100': 100 });
+    expect(fallback.flagship.activeTier).toBeNull();
+  });
 });

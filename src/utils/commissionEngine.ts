@@ -2,10 +2,13 @@ import {
   ACTIVE_COMMISSION_SEGMENTS,
   resolveCommissionSegment,
   sanitizeCommissionRates,
+  sanitizeCommissionTiersByCategory,
   type ActiveCommissionCategory,
   type ActiveCommissionSegment,
   type CommissionRatesBySegment,
   type CommissionTierKey,
+  type CommissionTierPercentages,
+  type CommissionTiersByCategory,
 } from '../data/commissionConfig';
 import { canonicalizeModelName, getModelDedupeKey } from '../data/samsungCatalog';
 import type { StockMovement } from '../types/inventory';
@@ -28,6 +31,7 @@ export interface CategoryCommissionSummary {
   category: ActiveCommissionCategory;
   label: string;
   target: number;
+  tierPercentages: CommissionTierPercentages;
   threshold80: number;
   threshold90: number;
   threshold100: number;
@@ -66,15 +70,16 @@ function buildCategorySummary(
   label: string,
   rawTarget: number,
   resolvedRates: CommissionRatesBySegment,
+  tierPercentages: CommissionTierPercentages,
   segmentModelsMap: Map<
     ActiveCommissionSegment,
     Map<string, { displayName: string; net: number }>
   >
 ): CategoryCommissionSummary {
   const safeTarget = Number.isFinite(rawTarget) ? Math.max(0, Math.round(rawTarget)) : 0;
-  const threshold80 = safeTarget > 0 ? Math.ceil(safeTarget * 0.8) : 0;
-  const threshold90 = safeTarget > 0 ? Math.ceil(safeTarget * 0.9) : 0;
-  const threshold100 = safeTarget;
+  const threshold80 = safeTarget > 0 ? Math.ceil((safeTarget * tierPercentages['80']) / 100) : 0;
+  const threshold90 = safeTarget > 0 ? Math.ceil((safeTarget * tierPercentages['90']) / 100) : 0;
+  const threshold100 = safeTarget > 0 ? Math.ceil((safeTarget * tierPercentages['100']) / 100) : 0;
 
   const categoryConfigs = ACTIVE_COMMISSION_SEGMENTS.filter((c) => c.category === category);
 
@@ -150,6 +155,7 @@ function buildCategorySummary(
     category,
     label,
     target: safeTarget,
+    tierPercentages,
     threshold80,
     threshold90,
     threshold100,
@@ -177,9 +183,11 @@ export function calculateMonthlyCommission(
     flagshipTarget: number;
     massTarget: number;
     commissionRates?: Partial<CommissionRatesBySegment>;
+    tierPercentages?: Partial<CommissionTiersByCategory>;
   }
 ): MonthlyCommissionReport {
   const resolvedRates = sanitizeCommissionRates(targets.commissionRates);
+  const resolvedTiers = sanitizeCommissionTiersByCategory(targets.tierPercentages);
   const segmentModelsMap = new Map<
     ActiveCommissionSegment,
     Map<string, { displayName: string; net: number }>
@@ -245,6 +253,7 @@ export function calculateMonthlyCommission(
     'FLAGSHIP',
     targets.flagshipTarget,
     resolvedRates,
+    resolvedTiers.FLAGSHIP,
     segmentModelsMap
   );
   const mass = buildCategorySummary(
@@ -252,6 +261,7 @@ export function calculateMonthlyCommission(
     'MASS',
     targets.massTarget,
     resolvedRates,
+    resolvedTiers.MASS,
     segmentModelsMap
   );
 

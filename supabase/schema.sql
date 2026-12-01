@@ -338,6 +338,7 @@ create table if not exists public.monthly_targets (
   flagship_target integer not null default 162 check (flagship_target >= 0),
   mass_target integer not null default 200 check (mass_target >= 0),
   commission_rates jsonb,
+  tier_percentages jsonb,
   updated_at timestamptz not null default now(),
   updated_by text not null default 'Sistem',
   constraint monthly_targets_store_month_key unique (store_code, month_key)
@@ -345,6 +346,9 @@ create table if not exists public.monthly_targets (
 
 alter table public.monthly_targets
   add column if not exists commission_rates jsonb;
+
+alter table public.monthly_targets
+  add column if not exists tier_percentages jsonb;
 
 alter table public.monthly_targets enable row level security;
 

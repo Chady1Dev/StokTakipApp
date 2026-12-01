@@ -10,7 +10,10 @@ import type {
   SyncStatus,
 } from '../types/inventory';
 import { DEFAULT_STORE_CODE } from '../data/seedData';
-import { sanitizeCommissionRates } from '../data/commissionConfig';
+import {
+  sanitizeCommissionRates,
+  sanitizeCommissionTiersByCategory,
+} from '../data/commissionConfig';
 import { normalizeTurkish } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 
@@ -520,6 +523,7 @@ interface MonthlyTargetRow {
   flagship_target: number;
   mass_target: number;
   commission_rates?: unknown;
+  tier_percentages?: unknown;
   updated_at: string;
   updated_by: string;
 }
@@ -528,9 +532,11 @@ export const MISSING_MIGRATION_006_TR_MESSAGE =
   "Supabase veritabanında 006_monthly_targets.sql migrasyonu henüz çalıştırılmamış. Lütfen Supabase SQL Editor'da çalıştırın.";
 
 function isUndefinedColumnError(error: { code?: string; message?: string }): boolean {
+  const msg = (error.message ?? '').toLowerCase();
   return (
     error.code === '42703' ||
-    Boolean(error.message && error.message.toLowerCase().includes('commission_rates'))
+    msg.includes('commission_rates') ||
+    msg.includes('tier_percentages')
   );
 }
 
@@ -540,6 +546,9 @@ function rowToMonthlyTarget(row: MonthlyTargetRow): MonthlyTargetConfig {
     flagshipTarget: Math.max(0, Math.round(row.flagship_target)),
     massTarget: Math.max(0, Math.round(row.mass_target)),
     ...(row.commission_rates ? { commissionRates: sanitizeCommissionRates(row.commission_rates) } : {}),
+    ...(row.tier_percentages
+      ? { tierPercentages: sanitizeCommissionTiersByCategory(row.tier_percentages) }
+      : {}),
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
   };
@@ -552,7 +561,7 @@ export async function fetchMonthlyTargetsCloud(
   const { data, error } = await client
     .from('monthly_targets')
     .select(
-      'store_code, month_key, flagship_target, mass_target, commission_rates, updated_at, updated_by'
+      'store_code, month_key, flagship_target, mass_target, commission_rates, tier_percentages, updated_at, updated_by'
     )
     .eq('store_code', config.storeCode)
     .order('month_key', { ascending: false });
@@ -601,11 +610,12 @@ export async function upsertMonthlyTargetCloud(
       {
         ...basePayload,
         commission_rates: target.commissionRates ?? null,
+        tier_percentages: target.tierPercentages ?? null,
       },
       { onConflict: 'store_code,month_key' }
     )
     .select(
-      'store_code, month_key, flagship_target, mass_target, commission_rates, updated_at, updated_by'
+      'store_code, month_key, flagship_target, mass_target, commission_rates, tier_percentages, updated_at, updated_by'
     )
     .single();
 
