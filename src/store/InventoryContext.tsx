@@ -29,7 +29,9 @@ import {
   DEFAULT_FLAGSHIP_TARGET,
   DEFAULT_MASS_TARGET,
   sanitizeCommissionRates,
+  sanitizeCommissionTiersByCategory,
   type CommissionRatesBySegment,
+  type CommissionTiersByCategory,
 } from '../data/commissionConfig';
 import {
   buildVariantKey,
@@ -243,7 +245,8 @@ export interface InventoryContextValue {
     monthKey: string,
     flagshipTarget: number,
     massTarget: number,
-    commissionRates?: CommissionRatesBySegment | null
+    commissionRates?: CommissionRatesBySegment | null,
+    tierPercentages?: CommissionTiersByCategory | null
   ) => Promise<{ ok: boolean; error?: string }>;
   syncInventoryToActive13Models: () => Promise<{
     added: number;
@@ -463,6 +466,9 @@ function loadInitialMonthlyTargets(): Record<string, MonthlyTargetConfig> {
       flagshipTarget: sanitizeNonNegativeInt(rec.flagshipTarget, DEFAULT_FLAGSHIP_TARGET),
       massTarget: sanitizeNonNegativeInt(rec.massTarget, DEFAULT_MASS_TARGET),
       ...(rec.commissionRates ? { commissionRates: sanitizeCommissionRates(rec.commissionRates) } : {}),
+      ...(rec.tierPercentages
+        ? { tierPercentages: sanitizeCommissionTiersByCategory(rec.tierPercentages) }
+        : {}),
       updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : '',
       updatedBy: typeof rec.updatedBy === 'string' && rec.updatedBy.trim() ? rec.updatedBy.trim() : 'Sistem',
     };
@@ -2644,7 +2650,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       monthKey: string,
       flagshipTarget: number,
       massTarget: number,
-      commissionRates?: CommissionRatesBySegment | null
+      commissionRates?: CommissionRatesBySegment | null,
+      tierPercentages?: CommissionTiersByCategory | null
     ): Promise<{ ok: boolean; error?: string }> => {
       if (!MONTH_KEY_RE.test(monthKey)) {
         return { ok: false, error: 'Geçersiz ay formatı (YYYY-AA bekleniyor).' };
@@ -2652,19 +2659,26 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const nowIso = new Date().toISOString();
       const actor = staffRef.current || 'Sistem';
-      const existingRates = monthlyTargetsRef.current[monthKey]?.commissionRates;
+      const existingEntry = monthlyTargetsRef.current[monthKey];
       const nextCommissionRates =
         commissionRates === undefined
-          ? existingRates
+          ? existingEntry?.commissionRates
           : commissionRates === null
             ? undefined
             : sanitizeCommissionRates(commissionRates);
+      const nextTierPercentages =
+        tierPercentages === undefined
+          ? existingEntry?.tierPercentages
+          : tierPercentages === null
+            ? undefined
+            : sanitizeCommissionTiersByCategory(tierPercentages);
 
       const nextTarget: MonthlyTargetConfig = {
         monthKey,
         flagshipTarget: sanitizeNonNegativeInt(flagshipTarget, DEFAULT_FLAGSHIP_TARGET),
         massTarget: sanitizeNonNegativeInt(massTarget, DEFAULT_MASS_TARGET),
         ...(nextCommissionRates ? { commissionRates: nextCommissionRates } : {}),
+        ...(nextTierPercentages ? { tierPercentages: nextTierPercentages } : {}),
         updatedAt: nowIso,
         updatedBy: actor,
       };

@@ -121,6 +121,76 @@ export function areCommissionRatesEqual(
   return true;
 }
 
+export type CommissionTierPercentages = Record<CommissionTierKey, number>;
+export type CommissionTiersByCategory = Record<
+  ActiveCommissionCategory,
+  CommissionTierPercentages
+>;
+
+export const DEFAULT_COMMISSION_TIER_PERCENTAGES: CommissionTierPercentages = {
+  '80': 80,
+  '90': 90,
+  '100': 100,
+};
+
+export const DEFAULT_COMMISSION_TIERS_BY_CATEGORY: CommissionTiersByCategory = {
+  FLAGSHIP: { '80': 80, '90': 90, '100': 100 },
+  MASS: { '80': 80, '90': 90, '100': 100 },
+};
+
+export function sanitizeCategoryTierPercentages(raw: unknown): CommissionTierPercentages {
+  const source =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+
+  if (!source) {
+    return { ...DEFAULT_COMMISSION_TIER_PERCENTAGES };
+  }
+
+  const parsed = {} as CommissionTierPercentages;
+  for (const tier of COMMISSION_TIER_KEYS) {
+    const val = source[tier];
+    const num = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+    if (!Number.isFinite(num) || num < 1 || num > 300) {
+      return { ...DEFAULT_COMMISSION_TIER_PERCENTAGES };
+    }
+    parsed[tier] = Math.round(num);
+  }
+
+  if (!(parsed['80'] < parsed['90'] && parsed['90'] < parsed['100'])) {
+    return { ...DEFAULT_COMMISSION_TIER_PERCENTAGES };
+  }
+
+  return parsed;
+}
+
+export function sanitizeCommissionTiersByCategory(raw: unknown): CommissionTiersByCategory {
+  const source =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+
+  return {
+    FLAGSHIP: sanitizeCategoryTierPercentages(source?.FLAGSHIP),
+    MASS: sanitizeCategoryTierPercentages(source?.MASS),
+  };
+}
+
+export function areCommissionTiersEqual(
+  a: CommissionTiersByCategory,
+  b: CommissionTiersByCategory
+): boolean {
+  for (const cat of ['FLAGSHIP', 'MASS'] as const) {
+    for (const tier of COMMISSION_TIER_KEYS) {
+      if (a[cat][tier] !== b[cat][tier]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 const SEGMENT_BY_MODEL_KEY = new Map<string, CommissionSegmentConfig>();
 for (const config of ACTIVE_COMMISSION_SEGMENTS) {
   for (const model of config.models) {
