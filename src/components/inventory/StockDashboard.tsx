@@ -7,11 +7,9 @@ import { normalizeTurkish } from '../../utils/colors';
 import { playScanBeep, vibrateFeedback } from '../../utils/feedback';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
 import {
-  ACTIVE_13_MODELS,
   canonicalizeModelName,
   getCatalogModelRank,
   getModelDedupeKey,
-  isActiveCatalogModel,
 } from '../../data/samsungCatalog';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 import { ModelCard } from './ModelCard';
@@ -51,13 +49,10 @@ export function StockDashboard({
     syncStatus,
     adjustStock,
     deleteModel,
-    syncInventoryToActive13Models,
     soundEnabled,
   } = useInventory();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterChip>('Tümü');
-  const [isSyncingActive13, setIsSyncingActive13] = useState(false);
-  const [active13BannerDismissed, setActive13BannerDismissed] = useState(false);
   const [pendingAdjust, setPendingAdjust] = useState<{
     variant: StockVariant;
     delta: -1 | 1;
@@ -227,26 +222,6 @@ export function StockDashboard({
     };
   }, [variants, movements]);
 
-  const needsActive13Sync = useMemo(() => {
-    const hasLegacy = variants.some((v) => !isActiveCatalogModel(v.model));
-    const presentKeys = new Set(variants.map((v) => getModelDedupeKey(v.model)));
-    const missingActive = ACTIVE_13_MODELS.some((m) => !presentKeys.has(getModelDedupeKey(m)));
-    return hasLegacy || missingActive;
-  }, [variants]);
-
-  const handleSyncActive13Banner = async () => {
-    if (isSyncingActive13) {
-      return;
-    }
-    setIsSyncingActive13(true);
-    try {
-      await syncInventoryToActive13Models();
-      setActive13BannerDismissed(true);
-    } finally {
-      setIsSyncingActive13(false);
-    }
-  };
-
   const filteredVariants = useMemo(() => {
     const normQuery = normalizeTurkish(searchQuery);
 
@@ -321,36 +296,6 @@ export function StockDashboard({
 
   return (
     <div className="space-y-3.5">
-      {variants.length > 0 && needsActive13Sync && !active13BannerDismissed && (
-        <div className="rounded-2xl bg-[#E8ECFA]/80 dark:bg-blue-500/15 border border-[#1428A0]/20 dark:border-blue-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
-          <div className="min-w-0">
-            <p className="text-xs font-extrabold text-[#1428A0] dark:text-blue-200">
-              13 Aktif Samsung Modeli Kataloğu Hazır
-            </p>
-            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-              Mevcut aktif model stok ve fiyatları korunur.
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={isSyncingActive13}
-              onClick={() => void handleSyncActive13Banner()}
-              className="min-h-[34px] px-3 rounded-xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-[11px] font-extrabold active:scale-95 transition-transform disabled:opacity-50"
-            >
-              {isSyncingActive13 ? 'Güncelleniyor...' : '13 Aktif Modele Güncelle'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActive13BannerDismissed(true)}
-              aria-label="Katalog güncelleme uyarısını kapat"
-              className="w-7 h-7 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800 flex items-center justify-center"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
       {/* Arama + Hızlı Ekle */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1 min-w-0">
@@ -514,7 +459,7 @@ export function StockDashboard({
             Henüz ürün kaydı yok
           </h3>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Sıfırdan başlamaya hazırsınız. Gerçek stoklarınızı tek tek ekleyebilir veya 13 aktif Samsung modelini 0 adetle hazırlayabilirsiniz.
+            Sıfırdan başlamaya hazırsınız. İstediğiniz Samsung modelini ve varyantlarını ekleyerek stok takibine başlayabilirsiniz.
           </p>
           <div className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-2">
             <button
@@ -523,14 +468,6 @@ export function StockDashboard({
               className="w-full sm:w-auto min-h-[42px] px-4 rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-xs font-extrabold active:scale-95 transition-transform"
             >
               İlk Ürünü Ekle
-            </button>
-            <button
-              type="button"
-              disabled={isSyncingActive13}
-              onClick={() => void handleSyncActive13Banner()}
-              className="w-full sm:w-auto min-h-[42px] px-4 rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold active:scale-95 transition-transform disabled:opacity-50"
-            >
-              {isSyncingActive13 ? 'Hazırlanıyor...' : '13 Aktif Modeli 0 Adetle Hazırla'}
             </button>
           </div>
         </div>

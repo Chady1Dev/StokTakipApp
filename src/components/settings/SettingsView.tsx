@@ -44,7 +44,6 @@ export function SettingsView({
     exportJsonBackup,
     importJsonBackup,
     resetAllDataToEmpty,
-    syncInventoryToActive13Models,
   } = useInventory();
 
   const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(
@@ -52,7 +51,6 @@ export function SettingsView({
   );
   const [confirmReset, setConfirmReset] = useState(false);
   const [flushing, setFlushing] = useState(false);
-  const [syncingActive13, setSyncingActive13] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleExportBackup = () => {
@@ -110,22 +108,6 @@ export function SettingsView({
       ok: true,
       message: 'Stok ve yerel önbellek sıfırlandı (0 başlangıç).',
     });
-  };
-
-  const handleSyncActive13 = async () => {
-    if (syncingActive13) {
-      return;
-    }
-    setSyncingActive13(true);
-    try {
-      const res = await syncInventoryToActive13Models();
-      setBackupFeedback({
-        ok: true,
-        message: `13 aktif model eşitlendi: ${res.added} (0 adet) eklendi, ${res.removed} eski kaldırıldı, ${res.preserved} korundu.`,
-      });
-    } finally {
-      setSyncingActive13(false);
-    }
   };
 
   return (
@@ -412,16 +394,6 @@ export function SettingsView({
             {backupFeedback.message}
           </p>
         )}
-
-        <button
-          type="button"
-          disabled={syncingActive13}
-          onClick={() => void handleSyncActive13()}
-          className="w-full min-h-[44px] rounded-2xl border border-[#1428A0]/25 dark:border-blue-500/35 bg-[#E8ECFA]/70 dark:bg-blue-500/15 text-[#1428A0] dark:text-blue-300 text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform disabled:opacity-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${syncingActive13 ? 'animate-spin' : ''}`} />
-          <span>{syncingActive13 ? 'Eşitleniyor...' : '13 Aktif Modele Eşitle'}</span>
-        </button>
 
         {!confirmReset ? (
           <button
