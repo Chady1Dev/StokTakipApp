@@ -21,7 +21,6 @@ import type {
   UndoEntry,
 } from '../types/inventory';
 import {
-  createCatalogZeroVariants,
   CRITICAL_STOCK_THRESHOLD,
   DEFAULT_STORE_CODE,
 } from '../data/seedData';
@@ -38,7 +37,6 @@ import {
   canonicalizeModelName,
   canonicalizeStorage,
   getModelDedupeKey,
-  isActiveCatalogModel,
 } from '../data/samsungCatalog';
 import { canonicalizeColorName, normalizeTurkish, resolveColorHex } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
@@ -248,11 +246,6 @@ export interface InventoryContextValue {
     commissionRates?: CommissionRatesBySegment | null,
     tierPercentages?: CommissionTiersByCategory | null
   ) => Promise<{ ok: boolean; error?: string }>;
-  syncInventoryToActive13Models: () => Promise<{
-    added: number;
-    removed: number;
-    preserved: number;
-  }>;
 }
 
 const InventoryContext = createContext<InventoryContextValue | null>(null);
@@ -2712,92 +2705,6 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const syncInventoryToActive13Models = useCallback(async (): Promise<{
-    added: number;
-    removed: number;
-    preserved: number;
-  }> => {
-    const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
-    const nowIso = new Date().toISOString();
-    const zeroTemplateVariants = createCatalogZeroVariants(storeCode, staffRef.current || 'Sistem');
-
-    const preserved: StockVariant[] = [];
-    const removedIds: string[] = [];
-
-    for (const v of variantsRef.current) {
-      if (isActiveCatalogModel(v.model)) {
-        const canonical = canonicalizeModelName(v.model) || v.model;
-        preserved.push(canonical === v.model ? v : { ...v, model: canonical });
-      } else {
-        removedIds.push(v.id);
-      }
-    }
-
-    const existingModelKeys = new Set(preserved.map((v) => getModelDedupeKey(v.model)));
-    const missingSeedVariants = zeroTemplateVariants.filter(
-      (sv) => !existingModelKeys.has(getModelDedupeKey(sv.model))
-    );
-
-    const nextVariants = [...preserved, ...missingSeedVariants];
-    writeStorageJson(STORAGE_KEYS.variants, nextVariants);
-    setVariants(nextVariants);
-    notifyLocalTabs();
-
-    const cfg = cloudConfigRef.current;
-    if (cfg.enabled) {
-      if (removedIds.length > 0) {
-        try {
-          await deleteVariantsByIdsCloud(cfg, removedIds);
-        } catch (err) {
-          if (isRetryableSyncError(err)) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'delete_ids',
-              createdAt: nowIso,
-              payload: { ids: removedIds },
-            });
-          }
-        }
-      }
-
-      if (missingSeedVariants.length > 0) {
-        try {
-          const synced = await uploadSeedToCloud(cfg, missingSeedVariants, []);
-          const byKey = new Map(
-            synced.variants.map((v) => [
-              getNormalizedVariantKey(v.model, v.storage, v.colorName),
-              v,
-            ])
-          );
-          setVariants((prev) => {
-            const reconciled = prev.map(
-              (v) => byKey.get(getNormalizedVariantKey(v.model, v.storage, v.colorName)) ?? v
-            );
-            writeStorageJson(STORAGE_KEYS.variants, reconciled);
-            return reconciled;
-          });
-        } catch (err) {
-          if (isRetryableSyncError(err)) {
-            for (const v of missingSeedVariants) {
-              enqueueOp({
-                id: generateUuid(),
-                kind: 'upsert',
-                createdAt: nowIso,
-                payload: { variant: v },
-              });
-            }
-          }
-        }
-      }
-    }
-
-    return {
-      added: missingSeedVariants.length,
-      removed: removedIds.length,
-      preserved: preserved.length,
-    };
-  }, [enqueueOp, notifyLocalTabs]);
-
   const value: InventoryContextValue = {
     variants,
     movements,
@@ -2842,7 +2749,6 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     monthlyTargets,
     getMonthlyTarget,
     saveMonthlyTarget,
-    syncInventoryToActive13Models,
   };
 
   return <InventoryContext.Provider value={value}>{children}</InventoryContext.Provider>;

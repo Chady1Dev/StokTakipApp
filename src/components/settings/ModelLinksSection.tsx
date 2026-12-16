@@ -182,11 +182,6 @@ export function ModelLinksSection({
     );
   }, [modelGroups, searchQuery]);
 
-  const linkedModelTotal = useMemo(
-    () => modelGroups.filter((m) => m.linkedVariantsCount > 0).length,
-    [modelGroups]
-  );
-
   const setFeedback = (id: string, feedback: VariantFeedback | null) => {
     setFeedbackById((prev) => {
       if (!feedback) {
@@ -305,10 +300,6 @@ export function ModelLinksSection({
             </p>
           </div>
         </div>
-
-        <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-[11px] font-extrabold tabular-nums shrink-0">
-          {linkedModelTotal}/{modelGroups.length} model
-        </span>
       </div>
 
       <div className="relative">

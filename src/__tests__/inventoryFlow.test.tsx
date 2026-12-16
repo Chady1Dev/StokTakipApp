@@ -131,11 +131,14 @@ describe('Inventory & Sales Reporting integration flows', () => {
     window.history.replaceState(null, '', '/');
   });
 
-  it('starts completely empty (0 products, 0 movements, 0 notifications) and creates 13 active models at 0 qty only on explicit request', async () => {
+  it('starts completely empty (0 products, 0 movements, 0 notifications) with no 13-model sync buttons and lets users add any model freely', async () => {
     render(<App />);
 
     expect(screen.getByText('Henüz ürün kaydı yok')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '13 Aktif Modele Güncelle' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '13 Aktif Modeli 0 Adetle Hazırla' })
+    ).not.toBeInTheDocument();
     expect(screen.queryByTestId('notification-unread-badge')).not.toBeInTheDocument();
 
     expect(
@@ -145,17 +148,25 @@ describe('Inventory & Sales Reporting integration flows', () => {
       Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
     ).toBe(0);
 
-    fireEvent.click(screen.getByRole('button', { name: '13 Aktif Modeli 0 Adetle Hazırla' }));
-    expect(await screen.findByRole('heading', { name: 'Galaxy S26 Ultra' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Galaxy A08 LTE' })).toBeInTheDocument();
+    // Kullanıcı "İlk Ürünü Ekle" ile dilediği yeni modeli kısıtlama olmadan ekleyebilmeli
+    fireEvent.click(screen.getByRole('button', { name: 'İlk Ürünü Ekle' }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+    fireEvent.change(
+      within(addDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+      { target: { value: 'Galaxy S27 Ultra' } }
+    );
+    fireEvent.change(within(addDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'Siyah' },
+    });
+    const spinbuttons = within(addDialog).getAllByRole('spinbutton');
+    fireEvent.change(spinbuttons[0], { target: { value: '4' } });
+    fireEvent.click(within(addDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i }));
 
-    // Hazırlanan modellerin stoğu kesinlikle 0 olmalıdır (uydurma adet üretilmez)
+    expect(await screen.findByRole('heading', { name: 'Galaxy S27 Ultra' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '13 Aktif Modele Güncelle' })).not.toBeInTheDocument();
     expect(
       Number(screen.getByText('Toplam Adet').parentElement!.querySelectorAll('p')[1]?.textContent)
-    ).toBe(0);
-    expect(
-      Number(screen.getByText('Bugün Satış').parentElement!.querySelectorAll('p')[1]?.textContent)
-    ).toBe(0);
+    ).toBe(4);
   });
 
   it('clears stale legacy cached data on upgrade when clean epoch marker is absent and supports zero reset in Settings', async () => {
@@ -397,7 +408,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
     ]);
   });
 
-  it('supports 3 active series filters, 13-model catalog selection in AddVariantSheet, deleting a model, and 13-model sync controls', async () => {
+  it('supports 3 active series filters, free model additions and deletion without any 13-model sync warnings or /13 model badge', async () => {
     seedTestInventory();
     render(<App />);
 
@@ -432,8 +443,26 @@ describe('Inventory & Sales Reporting integration flows', () => {
     expect(screen.getByRole('heading', { name: 'Galaxy Z Fold8 Ultra' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
 
-    // Tümü'ne dön ve Galaxy S26 FE modelini komple kaldır (önce Vazgeç, sonra Onayla)
+    // Tümü'ne dön ve katalog dışı yeni bir model (Galaxy S27 Ultra) ekle
     fireEvent.click(screen.getByRole('button', { name: 'Tümü' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Ekle$/i }));
+    const customDialog = await screen.findByRole('dialog', { name: 'Yeni varyant ekle' });
+    fireEvent.change(
+      within(customDialog).getByPlaceholderText('Model ara veya yeni model adı yazın...'),
+      { target: { value: 'Galaxy S27 Ultra' } }
+    );
+    fireEvent.change(within(customDialog).getByPlaceholderText('Renk adı (ör. Açık Mavi)'), {
+      target: { value: 'Siyah' },
+    });
+    fireEvent.click(
+      within(customDialog).getByRole('button', { name: /Varyantı Stoğa Ekle/i })
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Yeni varyant ekle' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Galaxy S27 Ultra' })).toBeInTheDocument();
+
+    // Galaxy S26 FE modelini komple kaldır (önce Vazgeç, sonra Onayla)
     const feHeader = screen.getByRole('button', { name: /Galaxy S26 FE/i });
     fireEvent.click(feHeader);
 
@@ -453,18 +482,22 @@ describe('Inventory & Sales Reporting integration flows', () => {
       expect(screen.queryByRole('heading', { name: 'Galaxy S26 FE' })).not.toBeInTheDocument();
     });
 
-    // Eksik aktif model varken Stok banner'ı görünmeli ve Ayarlar > 13 Aktif Modele Eşitle geri yüklemeli
-    expect(screen.getByRole('button', { name: '13 Aktif Modele Güncelle' })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
-    fireEvent.click(screen.getByRole('button', { name: '13 Aktif Modele Eşitle' }));
-    expect(await screen.findByText(/13 aktif model eşitlendi:/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Stok' }));
-    expect(screen.getByRole('heading', { name: 'Galaxy S26 FE' })).toBeInTheDocument();
+    // Katalog dışı model eklense de model silinse de 13-model uyarı banner'ı veya eşitleme butonu çıkmamalı
+    expect(
+      screen.queryByText('13 Aktif Samsung Modeli Kataloğu Hazır')
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: '13 Aktif Modele Güncelle' })
     ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+    expect(
+      screen.queryByRole('button', { name: '13 Aktif Modele Eşitle' })
+    ).not.toBeInTheDocument();
+
+    const linksSection = screen.getByRole('region', { name: 'Model Linkleri' });
+    expect(within(linksSection).queryByText(/\d+\/\d+\s*model/i)).not.toBeInTheDocument();
+    expect(within(linksSection).getByRole('button', { name: /Galaxy S27 Ultra/i })).toBeInTheDocument();
   });
 
   it('prevents duplicate variant creation on +Ekle (even with different casing) and increments existing stock on CTA', async () => {
