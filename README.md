@@ -1,14 +1,30 @@
-# Samsung Stok Asistanı
+# StokApp — Samsung Stok & Prim Takip Uygulaması
 
-Teknosa Samsung telefon standı danışmanları için tasarlanmış, barkod taramalı, çevrimdışı öncelikli (PWA) ve 2 cihaz arası canlı Supabase senkronizasyonlu mobil stok takip uygulaması.
+Teknosa Samsung satış danışmanları için geliştirilmiş, mobil öncelikli (PWA) ve gerçek zamanlı çoklu cihaz senkronizasyonlu stok, fiyat, satış ve aylık prim takip uygulaması.
 
-## Özellikler
+**Canlı Uygulama:** [stok-takip-app.vercel.app](https://stok-takip-app.vercel.app)
 
-- **2 Saniyede Stok Arama:** Model, depolama kapasitesi, renk veya SKU kodu ile anında filtreleme; tek dokunuşla `+1` / `-1` stok güncelleme ve geri alma (Undo).
-- **EAN-13 Barkod Okuma ve IMEI Koruması:** Kutu üzerindeki Samsung `8806...` EAN-13 barkodlarını okur, doğrulama basamağını denetler. Yanlışlıkla 15 haneli IMEI (Luhn doğrulamalı) okutulursa kullanıcıyı uyarır ve satış notu olarak ekleme imkânı sunar.
-- **2 Cihaz Canlı Supabase Senkronizasyonu:** PostgreSQL satır kilidi (`FOR UPDATE`) içeren atomik RPC fonksiyonu ile iki danışmanın aynı anda satış yapması durumunda bile stok kaymasını önler; çevrimdışı kuyruk desteği sunar.
-- **Akıllı Not İçe Aktarma:** WhatsApp / Google Keep formatındaki (`S26: 11 açık mavi...`, `S26 Ultra 512:`, `S 26 FE: Su yeşili / Siyah`) stok listelerini otomatik ayrıştırıp içeri aktarır.
-- **WhatsApp Gün Sonu Raporu:** Tek dokunuşla mağaza stok özetini veya günlük satış raporunu WhatsApp'a uygun biçimde kopyalar.
+---
+
+## Öne Çıkan Özellikler
+
+- **Hızlı Stok Yönetimi:** Model, depolama kapasitesi ve renk hiyerarşisiyle anlık arama; seri, kritik stok ve tükendi filtreleri; serbest model/varyant ekleme; onaylı tekli & toplu satış, mağazalar arası **Sevk** ayrımı ve tek dokunuşla **Geri Al (Undo)**.
+- **Yerinde Varyant & Renk Düzenleme:** Varyantı silmeden başlığa basılı tutarak A–Z sıralı 28 Samsung rengi arasından hızlı renk değişimi, stok/kritik eşik güncelleme ve kapatırken kaydedilmemiş değişiklik koruması.
+- **Teknosa Fiyat & Ürün Linki Takibi:** Her renk ve GB varyantı için izole Teknosa fiyat ve ürün linki bağlama, hızlı toplu fiyat güncelleme ekranı.
+- **Aylık Hedefler & Dinamik Prim Hesaplama:** Flagship ve Mass kategori havuzları için aylık hedef takibi; her ay için ayrı düzenlenebilir **yüzdelik baraj dilimleri** ve **segment prim oran tablosu** ile anlık prim hesaplama (Sevk hariç, İade düşülerek).
+- **Hareket Geçmişi & Raporlar:** Danışman bazlı satış, sevk, giriş ve iade kayıtları; tarih aralığı ve seri kırılımlı analiz; tek dokunuşla WhatsApp stok/satış raporu paylaşımı ve JSON yedekleme.
+- **Kritik Stok Bildirim Merkezi:** Eşik altındaki ve tükenen varyantlar için okunmamış bildirim rozeti ve hızlı erişim listesi.
+- **Canlı Bulut Senkronizasyonu & Mobil PWA:** Supabase Auth ve RLS korumalı veri erişimi, atomik PostgreSQL RPC stok güncelleme, açık/koyu tema, otomatik PWA güncelleme ve mobil geri tuşu navigasyonu.
+
+---
+
+## Teknoloji Yığını
+
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, `vite-plugin-pwa`
+- **Backend & Veritabanı:** Supabase (PostgreSQL, Auth, Realtime, Row Level Security)
+- **Test & Yayın:** Vitest, Testing Library, Vercel
+
+---
 
 ## Yerel Çalıştırma
 
@@ -17,19 +33,12 @@ npm install
 npm run dev
 ```
 
-Tarayıcıda `http://localhost:5173` adresinden açabilirsiniz. Uygulama ilk açılışta örnek Teknosa Samsung standı verileriyle (yerel modda) anında çalışır.
+Diğer komutlar:
 
-## 3 Adımda Supabase Canlı Senkronizasyon Kurulumu
+```bash
+npm run test       # Test paketi (Vitest)
+npm run typecheck  # TypeScript kontrolü
+npm run build      # Production build
+```
 
-1. **Veritabanını Oluşturun:** Supabase projenizde **SQL Editor** ekranını açın ve [`supabase/schema.sql`](supabase/schema.sql) dosyasının tamamını yapıştırıp çalıştırın.
-2. **Bağlantı Bilgilerini Girin:** Supabase **Project Settings -> API** bölümünden `Project URL` ve `anon public` anahtarını alın. Uygulama içi **Ayarlar > Canlı Senkronizasyon** alanına girin (veya `.env.local` dosyasına `VITE_SUPABASE_URL` ve `VITE_SUPABASE_ANON_KEY` olarak ekleyin).
-3. **2. Cihaza Tek Tıkla Aktarın:** İlk cihazda oluşan `#connect=...` bağlantısını WhatsApp üzerinden ikinci danışmanın telefonuna gönderin; linke tıklandığında ikinci cihaz otomatik olarak aynı `store_code` odasına bağlanır.
-
-## Ücretsiz HTTPS Yayınlama (Vercel / Netlify)
-
-Mobil telefon kameralarının tarayıcı üzerinden barkod tarama yapabilmesi (`navigator.mediaDevices.getUserMedia`) için uygulamanın **HTTPS** üzerinden yayınlanması gerekir (`localhost` hariç).
-
-- **Vercel:** Depoyu bağlayın veya `npm run build` sonrası dağıtın. Dahili `vercel.json` tüm SPA rotalarını `index.html` dosyasına yönlendirir.
-- **Netlify:** Build komutu olarak `npm run build`, yayın klasörü olarak `dist` seçin.
-
-İsteğe bağlı ortam değişkenleri: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_STORE_CODE`.
+Bulut senkronizasyonu için `.env.local` içine `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (isteğe bağlı `VITE_STORE_CODE`) eklenmesi ve [`supabase/schema.sql`](supabase/schema.sql) şemasının Supabase üzerinde çalıştırılması yeterlidir.
