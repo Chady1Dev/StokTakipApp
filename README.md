@@ -18,11 +18,11 @@ Teknosa Samsung satış danışmanları için geliştirilmiş, mobil öncelikli 
 
 ---
 
-## Teknoloji Yığını
+## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, `vite-plugin-pwa`
-- **Backend & Veritabanı:** Supabase (PostgreSQL, Auth, Realtime, Row Level Security)
-- **Test & Yayın:** Vitest, Testing Library, Vercel
+- **Backend & Database:** Supabase (PostgreSQL, Auth, Realtime, Row Level Security)
+- **Test & Deploy:** Vitest, Testing Library, Vercel
 
 ---
 
