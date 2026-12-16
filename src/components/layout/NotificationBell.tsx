@@ -142,7 +142,7 @@ export function NotificationBell({ onSelectVariant }: NotificationBellProps) {
         onClick={() => setIsOpen((prev) => !prev)}
         aria-label={`Bildirimler (${unreadCount} okunmamış)`}
         aria-expanded={isOpen}
-        className="relative w-10 h-10 rounded-xl flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+        className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
       >
         <Bell className="w-4 h-4" />
         {unreadCount > 0 && (
