@@ -72,6 +72,7 @@ export function ModelLinksSection({
   const { variants, batchUpdatePrices } = useInventory();
   const sectionRef = useRef<HTMLElement | null>(null);
 
+  const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
@@ -162,6 +163,7 @@ export function ModelLinksSection({
     if (!focusRequested) {
       return;
     }
+    setIsOpen(true);
     sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     setHighlighted(true);
     if (modelGroups.length > 0) {
@@ -280,13 +282,18 @@ export function ModelLinksSection({
       ref={sectionRef}
       id="settings-model-links"
       aria-label="Model Linkleri"
-      className={`rounded-3xl bg-white dark:bg-[#131A2A] border p-4 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] space-y-3 transition-shadow ${
+      className={`rounded-3xl bg-white dark:bg-[#131A2A] border shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden transition-shadow ${
         highlighted
           ? 'border-[#1428A0] dark:border-blue-400 ring-2 ring-[#1428A0]/20'
           : 'border-slate-200/80 dark:border-slate-800'
       }`}
     >
-      <div className="flex items-center justify-between gap-2">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((prev) => !prev)}
+        className="w-full p-4 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/35 transition-colors"
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-9 h-9 rounded-2xl bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 flex items-center justify-center shrink-0">
             <Link2 className="w-4 h-4" />
@@ -300,19 +307,26 @@ export function ModelLinksSection({
             </p>
           </div>
         </div>
-      </div>
-
-      <div className="relative">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="search"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Stoktaki model ara..."
-          aria-label="Model linklerinde ara"
-          className="w-full min-h-[40px] pl-9 pr-3 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1428A0]/40"
+        <ChevronDown
+          className={`w-4 h-4 text-slate-400 transition-transform shrink-0 ${
+            isOpen ? 'rotate-180' : ''
+          }`}
         />
-      </div>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-slate-100 dark:border-slate-800 px-4 pb-4 pt-3 space-y-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Stoktaki model ara..."
+              aria-label="Model linklerinde ara"
+              className="w-full min-h-[40px] pl-9 pr-3 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1428A0]/40"
+            />
+          </div>
 
       {filteredModels.length === 0 ? (
         <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-4">
@@ -540,6 +554,8 @@ export function ModelLinksSection({
               </div>
             );
           })}
+        </div>
+      )}
         </div>
       )}
     </section>

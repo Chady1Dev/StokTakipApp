@@ -497,6 +497,13 @@ describe('Inventory & Sales Reporting integration flows', () => {
 
     const linksSection = screen.getByRole('region', { name: 'Model Linkleri' });
     expect(within(linksSection).queryByText(/\d+\/\d+\s*model/i)).not.toBeInTheDocument();
+    const linksAccordionBtn = within(linksSection).getByRole('button', { name: /Model Linkleri/i });
+    expect(linksAccordionBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(linksSection).queryByRole('button', { name: /Galaxy S27 Ultra/i })
+    ).not.toBeInTheDocument();
+    fireEvent.click(linksAccordionBtn);
+    expect(linksAccordionBtn).toHaveAttribute('aria-expanded', 'true');
     expect(within(linksSection).getByRole('button', { name: /Galaxy S27 Ultra/i })).toBeInTheDocument();
   });
 
@@ -784,9 +791,10 @@ describe('Inventory & Sales Reporting integration flows', () => {
     expect(await within(priceDialog).findByText(/Teknosa fiyatı güncellendi\./i)).toBeInTheDocument();
     fireEvent.click(within(priceDialog).getByRole('button', { name: 'Kapat' }));
 
-    // 2. Ayarlar -> Model Linkleri üzerinden 512 GB Siyah için Teknosa URL kaydet; mevcut fiyat korunmalı ve Mor etkilenmemeli
+    // 2. Ayarlar -> Model Linkleri akordeonunu aç ve 512 GB Siyah için Teknosa URL kaydet; mevcut fiyat korunmalı ve Mor etkilenmemeli
     fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
     const linksSection = screen.getByRole('region', { name: 'Model Linkleri' });
+    fireEvent.click(within(linksSection).getByRole('button', { name: /Model Linkleri/i }));
     fireEvent.click(within(linksSection).getByRole('button', { name: /Galaxy S26 Ultra/i }));
 
     const targetUrl = 'https://www.teknosa.com/samsung-galaxy-s26-ultra-512-gb-siyah-p-125079999';
