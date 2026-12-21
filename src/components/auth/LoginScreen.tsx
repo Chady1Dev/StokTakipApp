@@ -6,7 +6,6 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  Lock,
   Mail,
   Moon,
   ShieldCheck,
@@ -86,7 +85,6 @@ export function LoginScreen({
   onSignUp,
   onGoogleSignIn,
   onForgotPassword,
-  storeCode,
   theme,
   onToggleTheme,
 }: LoginScreenProps) {
@@ -306,7 +304,7 @@ export function LoginScreen({
           </div>
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Korumalı Erişim{storeCode ? ` • ${storeCode}` : ''}</span>
+            <span>Korumalı Erişim</span>
           </span>
         </div>
 
@@ -402,7 +400,7 @@ export function LoginScreen({
                         setEmail(e.target.value);
                         if (error) setError(null);
                       }}
-                      placeholder="adiniz@gmail.com veya sefa"
+                      placeholder="adiniz@gmail.com"
                       className="w-full min-h-[46px] pl-10 pr-3.5 rounded-2xl bg-slate-50 dark:bg-[#1B2438] border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-slate-50 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1428A0]/40 dark:focus:ring-blue-500/40"
                     />
                   </div>
@@ -759,17 +757,6 @@ export function LoginScreen({
               </form>
             </>
           )}
-
-          <div className="pt-3.5 border-t border-slate-200/70 dark:border-slate-800 flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>
-              {mode === 'signup'
-                ? 'Yeni hesaplar güvenlik gereği süper admin onayına kadar stok verilerini göremez.'
-                : mode === 'forgot'
-                  ? 'Eski mağaza hesaplarına (@teknosa.app) şifre sıfırlama e-postası gönderilemez.'
-                  : 'Mevcut @teknosa.app hesaplarınız ve yeni onaylı e-posta/Google hesaplarınız güvenle çalışır.'}
-            </span>
-          </div>
         </div>
       </div>
     </div>

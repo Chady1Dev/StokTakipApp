@@ -18,6 +18,11 @@ import {
 } from 'lucide-react';
 import { useInventory } from '../../store/InventoryContext';
 import { MAX_BACKUP_FILE_BYTES } from '../../utils/validation';
+import {
+  APP_BUILD_ID,
+  forceCheckAppUpdate,
+  formatBuildLabel,
+} from '../../utils/pwaUpdate';
 import { ModelLinksSection } from './ModelLinksSection';
 import { TeamApprovalSection } from './TeamApprovalSection';
 
@@ -60,7 +65,29 @@ export function SettingsView({
   const [confirmReset, setConfirmReset] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) {
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateFeedback(null);
+    try {
+      const result = await forceCheckAppUpdate();
+      if (result === 'updating') {
+        setUpdateFeedback('Yeni sürüm yükleniyor...');
+      } else if (result === 'offline') {
+        setUpdateFeedback('Çevrimdışı — internet bağlantısı gerekli');
+      } else {
+        setUpdateFeedback('Uygulama güncel');
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const handleSignOut = async () => {
     if (signingOut) {
@@ -423,6 +450,26 @@ export function SettingsView({
             <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
           </span>
         </button>
+
+        <div className="rounded-2xl bg-slate-50 dark:bg-[#1B2438]/70 border border-slate-200/70 dark:border-slate-700/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+              Uygulama Sürümü
+            </p>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+              {updateFeedback ?? `Sürüm: ${formatBuildLabel(APP_BUILD_ID)}`}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdate()}
+            className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#131A2A] border border-slate-200 dark:border-slate-700 text-[#1428A0] dark:text-blue-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            <span>{checkingUpdate ? 'Kontrol...' : 'Güncelle'}</span>
+          </button>
+        </div>
       </section>
 
       {/* Yedekleme & Veri */}

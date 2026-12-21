@@ -4,6 +4,30 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { fetchTeknosaPrice } from './api/teknosa-price.ts';
 
+const BUILD_ID = new Date().toISOString();
+
+function emitBuildVersionPlugin(buildId: string): Plugin {
+  const payload = JSON.stringify({ buildId });
+  return {
+    name: 'emit-build-version-json',
+    configureServer(server) {
+      server.middlewares.use('/version.json', (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(payload);
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: payload,
+      });
+    },
+  };
+}
+
 function teknosaPriceDevPlugin(): Plugin {
   return {
     name: 'teknosa-price-dev-middleware',
@@ -35,17 +59,36 @@ function teknosaPriceDevPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
   plugins: [
+    emitBuildVersionPlugin(BUILD_ID),
     teknosaPriceDevPlugin(),
     react(),
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: null,
       workbox: {
         skipWaiting: true,
         clientsClaim: true,
         cleanupOutdatedCaches: true,
-        navigateFallbackDenylist: [/^\/api\//],
+        globPatterns: ['**/*.{js,css,ico,png,svg,webp,woff2}'],
+        navigateFallback: null,
+        runtimeCaching: [
+          {
+            urlPattern: ({ request }) => request.mode === 'navigate',
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'html-pages-v1',
+              networkTimeoutSeconds: 3,
+              expiration: {
+                maxEntries: 5,
+              },
+            },
+          },
+        ],
       },
       includeAssets: ['icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'],
       manifest: {

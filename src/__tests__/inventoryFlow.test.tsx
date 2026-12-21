@@ -626,7 +626,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
 
     render(<LoginScreen onSignIn={onSignIn} storeCode="TEKNOSA-SAMSUNG-01" />);
 
-    const emailInput = screen.getByPlaceholderText('adiniz@gmail.com veya sefa');
+    const emailInput = screen.getByPlaceholderText('adiniz@gmail.com');
     const passwordInput = screen.getByPlaceholderText('Şifrenizi girin...');
     const submitBtn = screen.getByRole('button', { name: 'Giriş Yap' });
 
