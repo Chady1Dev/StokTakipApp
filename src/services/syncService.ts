@@ -1298,7 +1298,7 @@ function mapAuthErrorMessage(err: unknown): string {
     return 'Bu şifre yaygın veya sızdırılmış olduğu için güvenli değil. Lütfen daha güçlü bir şifre seçin.';
   }
   if (/Password should be at least|weak password/i.test(message)) {
-    return 'Şifreniz güvenlik gereksinimlerini karşılamıyor. Lütfen daha uzun ve güçlü bir şifre girin.';
+    return 'Şifreniz en az 6 karakter olmalıdır.';
   }
   if (/otp_expired|link is invalid or has expired|token has expired/i.test(message)) {
     return 'Bağlantının süresi dolmuş veya geçersiz. Lütfen yeni bir şifre sıfırlama bağlantısı isteyin.';

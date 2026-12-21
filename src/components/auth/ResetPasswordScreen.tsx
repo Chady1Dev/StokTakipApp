@@ -20,26 +20,6 @@ export interface ResetPasswordScreenProps {
   onToggleTheme?: () => void;
 }
 
-function getPasswordStrength(password: string): {
-  score: number;
-  label: string;
-  barClass: string;
-} {
-  if (!password) {
-    return { score: 0, label: '', barClass: 'bg-slate-200 dark:bg-slate-700' };
-  }
-  let score = 0;
-  if (password.length >= 6) score += 1;
-  if (password.length >= 10) score += 1;
-  if (/[A-ZÇĞİÖŞÜ]/.test(password) && /[a-zçğıöşü]/.test(password)) score += 1;
-  if (/\d/.test(password) || /[^A-Za-z0-9ÇĞİÖŞÜçğıöşü]/.test(password)) score += 1;
-
-  if (score <= 1) return { score: 1, label: 'Zayıf', barClass: 'bg-rose-500' };
-  if (score === 2) return { score: 2, label: 'Orta', barClass: 'bg-amber-500' };
-  if (score === 3) return { score: 3, label: 'İyi', barClass: 'bg-blue-500' };
-  return { score: 4, label: 'Güçlü', barClass: 'bg-emerald-500' };
-}
-
 export function ResetPasswordScreen({
   email,
   onSubmit,
@@ -53,8 +33,6 @@ export function ResetPasswordScreen({
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const strength = getPasswordStrength(newPassword);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -125,8 +103,8 @@ export function ResetPasswordScreen({
             </h1>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {email
-                ? `${email} hesabı için yeni bir şifre oluşturun.`
-                : 'Hesabınız için yeni ve güvenli bir şifre oluşturun.'}
+                ? `${email} hesabı için yeni şifrenizi girin.`
+                : 'Hesabınız için yeni şifrenizi girin.'}
             </p>
           </div>
 
@@ -136,7 +114,7 @@ export function ResetPasswordScreen({
                 htmlFor="reset-password-input"
                 className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
               >
-                Yeni Şifre (en az 6 karakter)
+                Yeni Şifre
               </label>
               <div className="relative flex items-center">
                 <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
@@ -161,26 +139,6 @@ export function ResetPasswordScreen({
                   {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              {newPassword.length > 0 && (
-                <div className="mt-2 space-y-1">
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[1, 2, 3, 4].map((step) => (
-                      <span
-                        key={step}
-                        className={`h-1 rounded-full transition-colors ${
-                          strength.score >= step
-                            ? strength.barClass
-                            : 'bg-slate-200 dark:bg-slate-700'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                    Şifre gücü:{' '}
-                    <span className="text-slate-700 dark:text-slate-200">{strength.label}</span>
-                  </p>
-                </div>
-              )}
             </div>
 
             <div>

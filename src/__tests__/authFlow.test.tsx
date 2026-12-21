@@ -44,7 +44,7 @@ describe('Auth & Super Admin approval UI', () => {
     fireEvent.change(screen.getByLabelText('E-posta Adresi'), {
       target: { value: 'eski.danisman@teknosa.app' },
     });
-    fireEvent.change(screen.getByLabelText(/Şifre \(en az 6 karakter\)/i), {
+    fireEvent.change(screen.getByLabelText('Şifre'), {
       target: { value: 'Guclu123!' },
     });
     fireEvent.change(screen.getByLabelText('Şifre (Tekrar)'), {
@@ -133,7 +133,7 @@ describe('Auth & Super Admin approval UI', () => {
     const onSubmit = vi.fn().mockResolvedValue({ ok: true });
     render(<ResetPasswordScreen email="user@gmail.com" onSubmit={onSubmit} />);
 
-    fireEvent.change(screen.getByLabelText(/Yeni Şifre \(en az 6 karakter\)/i), {
+    fireEvent.change(screen.getByLabelText('Yeni Şifre'), {
       target: { value: 'Secret123' },
     });
     fireEvent.change(screen.getByLabelText('Yeni Şifre (Tekrar)'), {
