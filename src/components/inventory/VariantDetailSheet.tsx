@@ -33,7 +33,7 @@ export interface VariantDetailSheetProps {
 const MOVEMENT_LABEL: Record<MovementType, string> = {
   sale: 'Satış',
   transfer: 'Sevk',
-  restock: 'Giriş',
+  restock: 'Stok Girişi',
   adjust: 'Düzeltme',
   return: 'İade',
   init: 'Başlangıç',
@@ -201,6 +201,7 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
   }
 
   const parsedQty = sanitizeNonNegativeInt(qtyDraft.trim(), 0);
+  const pendingQtyDiff = /^\d+$/.test(qtyDraft.trim()) ? parsedQty - liveVariant.quantity : 0;
 
   const handleColorPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) {
@@ -259,8 +260,13 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
       setNumberError('Stok adedi ve kritik eşik geçerli tam sayı olmalıdır.');
       return null;
     }
+    const quantity = sanitizeNonNegativeInt(qtyTrim, 0);
+    if (Math.abs(quantity - liveVariant.quantity) > 500) {
+      setNumberError('Tek seferde en fazla ±500 adet stok değişikliği yapılabilir.');
+      return null;
+    }
     return {
-      quantity: sanitizeNonNegativeInt(qtyTrim, 0),
+      quantity,
       minStock: sanitizeNonNegativeInt(minTrim, 0),
     };
   };
@@ -600,6 +606,20 @@ export function VariantDetailSheet({ variant, onClose }: VariantDetailSheetProps
               />
             </div>
           </div>
+
+          {pendingQtyDiff !== 0 && !numberError && (
+            <p
+              className={`text-[11px] font-semibold rounded-xl px-3 py-1.5 ${
+                pendingQtyDiff > 0
+                  ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10'
+                  : 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10'
+              }`}
+            >
+              {pendingQtyDiff > 0
+                ? `+${pendingQtyDiff} adet normal stok girişi olarak kaydedilecek.`
+                : `${pendingQtyDiff} adet stok sayım düzeltmesi olarak kaydedilecek (satış ve prim hesabına dahil edilmez).`}
+            </p>
+          )}
 
           {numberError && (
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 rounded-xl px-3 py-2">

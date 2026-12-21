@@ -618,21 +618,20 @@ describe('Inventory & Sales Reporting integration flows', () => {
     expect(await screen.findByText('JSON formatı ayrıştırılamadı.')).toBeInTheDocument();
   });
 
-  it('renders LoginScreen with xyz@teknosa.app placeholder, validates inputs, handles submit/errors, and exposes no sign-up UI', async () => {
+  it('renders LoginScreen, validates inputs, preserves password whitespace, and handles submit/errors', async () => {
     const onSignIn = vi
       .fn<(email: string, password: string) => Promise<{ ok: boolean; error?: string }>>()
-      .mockResolvedValueOnce({ ok: false, error: 'E-posta veya erişim anahtarı hatalı.' })
+      .mockResolvedValueOnce({ ok: false, error: 'E-posta veya şifre hatalı.' })
       .mockResolvedValueOnce({ ok: true });
 
     render(<LoginScreen onSignIn={onSignIn} storeCode="TEKNOSA-SAMSUNG-01" />);
 
-    const emailInput = screen.getByPlaceholderText('xyz@teknosa.app');
-    const passwordInput = screen.getByPlaceholderText('Erişim anahtarını girin...');
+    const emailInput = screen.getByPlaceholderText('adiniz@gmail.com veya sefa');
+    const passwordInput = screen.getByPlaceholderText('Şifrenizi girin...');
     const submitBtn = screen.getByRole('button', { name: 'Giriş Yap' });
 
     expect(emailInput).toBeInTheDocument();
     expect(passwordInput).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Kayıt Ol|Hesap Oluştur/i })).not.toBeInTheDocument();
 
     // Boş formda sunucuya istek gitmeden doğrulama hatası gösterilir
     fireEvent.click(submitBtn);
@@ -647,15 +646,15 @@ describe('Inventory & Sales Reporting integration flows', () => {
     fireEvent.click(submitBtn);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'E-posta veya erişim anahtarı hatalı.'
+      'E-posta veya şifre hatalı.'
     );
 
-    // Doğru kimlik bilgileri iletilir
-    fireEvent.change(passwordInput, { target: { value: 'dogru-anahtar' } });
+    // Doğru kimlik bilgileri (başındaki/sonundaki boşluk korunarak) iletilir
+    fireEvent.change(passwordInput, { target: { value: ' dogru-anahtar ' } });
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(onSignIn).toHaveBeenNthCalledWith(2, 'danisman1@example.com', 'dogru-anahtar');
+      expect(onSignIn).toHaveBeenNthCalledWith(2, 'danisman1@example.com', ' dogru-anahtar ');
     });
   });
 

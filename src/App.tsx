@@ -4,6 +4,8 @@ import { useBackNavigation } from './hooks/useBackNavigation';
 import { InventoryProvider, useInventory } from './store/InventoryContext';
 import type { StockVariant } from './types/inventory';
 import { LoginScreen } from './components/auth/LoginScreen';
+import { PendingApprovalScreen } from './components/auth/PendingApprovalScreen';
+import { ResetPasswordScreen } from './components/auth/ResetPasswordScreen';
 import { BrandLogo } from './components/common/BrandLogo';
 import { Header } from './components/layout/Header';
 import { BottomNav } from './components/layout/BottomNav';
@@ -23,16 +25,34 @@ function AppShell() {
     cloudConfig,
     authUser,
     authLoading,
+    memberProfile,
+    memberLoading,
+    memberError,
+    isPasswordRecovery,
+    theme,
+    toggleTheme,
     syncStatus,
     dismissSyncError,
     signInWithCredentials,
+    signUpWithCredentials,
+    signInWithGoogle,
+    requestPasswordReset,
+    completePasswordReset,
+    refreshMemberProfile,
+    signOutCloud,
   } = useInventory();
   const [settingsFocusSection, setSettingsFocusSection] = useState<'model-links' | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<StockVariant | null>(null);
   const [addVariantOpen, setAddVariantOpen] = useState(false);
   const [priceSheetOpen, setPriceSheetOpen] = useState(false);
 
-  const isAuthenticatedApp = !cloudConfig.enabled || (!authLoading && Boolean(authUser));
+  const isAuthenticatedApp =
+    !cloudConfig.enabled ||
+    (!authLoading &&
+      !memberLoading &&
+      Boolean(authUser) &&
+      !isPasswordRecovery &&
+      memberProfile?.status === 'approved');
 
   const closeActiveOverlay = useCallback((): boolean => {
     if (selectedVariant) {
@@ -56,13 +76,25 @@ function AppShell() {
     onCloseActiveOverlay: closeActiveOverlay,
   });
 
-  if (cloudConfig.enabled && authLoading) {
+  if (cloudConfig.enabled && isPasswordRecovery) {
+    return (
+      <ResetPasswordScreen
+        email={authUser?.email}
+        onSubmit={completePasswordReset}
+        onSignOut={signOutCloud}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
+  if (cloudConfig.enabled && (authLoading || (authUser && memberLoading))) {
     return (
       <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-4">
         <BrandLogo className="w-14 h-14 rounded-3xl shadow-md shadow-[#1428A0]/25 mb-3" />
         <div className="flex items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
           <Loader2 className="w-4 h-4 animate-spin text-[#1428A0] dark:text-blue-400" />
-          <span>Oturum kontrol ediliyor...</span>
+          <span>{authUser ? 'Üyelik durumu kontrol ediliyor...' : 'Oturum kontrol ediliyor...'}</span>
         </div>
       </div>
     );
@@ -74,7 +106,65 @@ function AppShell() {
         <PwaInstallPrompt />
         <LoginScreen
           onSignIn={signInWithCredentials}
+          onSignUp={signUpWithCredentials}
+          onGoogleSignIn={signInWithGoogle}
+          onForgotPassword={requestPasswordReset}
           storeCode={cloudConfig.storeCode}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
+      </>
+    );
+  }
+
+  if (cloudConfig.enabled && authUser && !memberProfile && memberError) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-4 py-8 pt-safe pb-safe">
+        <div className="w-full max-w-md rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/90 dark:border-slate-800 shadow-lg p-6 text-center space-y-4">
+          <BrandLogo className="w-14 h-14 rounded-3xl shadow-md shadow-[#1428A0]/25 mx-auto" />
+          <div className="space-y-1.5">
+            <h1 className="text-base font-extrabold text-slate-900 dark:text-slate-50">
+              Bağlantı Kurulamadı
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {memberError}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5">
+            <button
+              type="button"
+              onClick={() => void refreshMemberProfile()}
+              className="w-full min-h-[46px] rounded-2xl bg-[#1428A0] dark:bg-[#2962FF] text-white text-sm font-extrabold"
+            >
+              Tekrar Dene
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutCloud()}
+              className="w-full min-h-[44px] rounded-2xl bg-slate-100 dark:bg-[#1B2438] text-slate-700 dark:text-slate-200 text-xs font-extrabold"
+            >
+              Çıkış Yap
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (cloudConfig.enabled && authUser && (!memberProfile || memberProfile.status !== 'approved')) {
+    return (
+      <>
+        <PwaInstallPrompt />
+        <PendingApprovalScreen
+          status={memberProfile?.status === 'rejected' || memberProfile?.status === 'disabled' ? memberProfile.status : 'pending'}
+          email={memberProfile?.email ?? authUser.email}
+          fullName={memberProfile?.fullName ?? authUser.fullName}
+          storeCode={memberProfile?.storeCode ?? cloudConfig.storeCode}
+          errorMessage={memberError}
+          onRefresh={refreshMemberProfile}
+          onSignOut={signOutCloud}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
       </>
     );

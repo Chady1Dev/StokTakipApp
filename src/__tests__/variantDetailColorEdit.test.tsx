@@ -283,4 +283,128 @@ describe('VariantDetailSheet long-press color edit & unsaved close guard', () =>
       teknosaPrice: 99999,
     });
   });
+
+  it('records bulk stock increases (+10) via VariantDetailSheet as normal restock entries with undo and MovementsView sync', async () => {
+    seedS26UltraVariants();
+    const dialog = await openS26UltraLightBlueDetailSheet();
+
+    const qtyInput = within(dialog).getByDisplayValue('3');
+    fireEvent.change(qtyInput, { target: { value: '13' } });
+    expect(
+      within(dialog).getByText('+10 adet normal stok girişi olarak kaydedilecek.')
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Kaydet$/i }));
+
+    expect(await within(dialog).findByText(/Stok Girişi \(\+10\) • Sefa/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Toplu stok girişi/i)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Geri Al/i })).toBeInTheDocument();
+
+    const storedVariants = JSON.parse(localStorage.getItem('stok_variants_v1') || '[]');
+    const updatedVariant = storedVariants.find(
+      (v: { model: string; storage: string; colorName: string }) =>
+        v.model === 'Galaxy S26 Ultra' &&
+        v.storage === '256 GB' &&
+        v.colorName === 'Açık Mavi'
+    );
+    expect(updatedVariant.quantity).toBe(13);
+
+    const storedMovements = JSON.parse(localStorage.getItem('stok_movements_v1') || '[]');
+    expect(storedMovements[0]).toMatchObject({
+      type: 'restock',
+      delta: 10,
+      prevQty: 3,
+      newQty: 13,
+      note: 'Toplu stok girişi',
+    });
+
+    // Hareketler sekmesinde "Gelen Sevkiyat" 10 artmalı, "Giriş +10" Girişler altında görünmeli ve "İade/Düzeltme" altında olmamalı
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Kapat' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hareketler' }));
+
+    const incomingCard = screen.getByText('Gelen Sevkiyat').parentElement!;
+    expect(within(incomingCard).getByText('10')).toBeInTheDocument();
+    const soldCard = screen.getByText('Bugün Satılan').parentElement!;
+    expect(within(soldCard).getByText('0')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Girişler' }));
+    expect(screen.getByText('Giriş +10')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'İade/Düzeltme' }));
+    expect(screen.queryByText('Giriş +10')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Düzeltme \+10/i)).not.toBeInTheDocument();
+  });
+
+  it('records single +1 stock increase via VariantDetailSheet as restock without bulk note', async () => {
+    seedS26UltraVariants();
+    const dialog = await openS26UltraLightBlueDetailSheet();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Adet artır' }));
+    expect(
+      within(dialog).getByText('+1 adet normal stok girişi olarak kaydedilecek.')
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Kaydet$/i }));
+    expect(await within(dialog).findByText(/Stok Girişi \(\+1\) • Sefa/i)).toBeInTheDocument();
+
+    const storedMovements = JSON.parse(localStorage.getItem('stok_movements_v1') || '[]');
+    expect(storedMovements[0]).toMatchObject({
+      type: 'restock',
+      delta: 1,
+      prevQty: 3,
+      newQty: 4,
+    });
+    expect(storedMovements[0].note).toBeUndefined();
+  });
+
+  it('records stock decreases via VariantDetailSheet as adjust ("Stok sayım düzeltmesi") without raising sales', async () => {
+    seedS26UltraVariants();
+    const dialog = await openS26UltraLightBlueDetailSheet();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Adet azalt' }));
+    expect(
+      within(dialog).getByText(
+        '-1 adet stok sayım düzeltmesi olarak kaydedilecek (satış ve prim hesabına dahil edilmez).'
+      )
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Kaydet$/i }));
+    expect(await within(dialog).findByText(/Düzeltme \(-1\) • Sefa/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Stok sayım düzeltmesi/i)).toBeInTheDocument();
+
+    const storedMovements = JSON.parse(localStorage.getItem('stok_movements_v1') || '[]');
+    expect(storedMovements[0]).toMatchObject({
+      type: 'adjust',
+      delta: -1,
+      prevQty: 3,
+      newQty: 2,
+      note: 'Stok sayım düzeltmesi',
+    });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Kapat' }));
+    const salesTile = screen.getByText('Bugün Satış').parentElement!;
+    expect(within(salesTile).getByText('0')).toBeInTheDocument();
+  });
+
+  it('blocks stock deltas larger than ±500 with an inline validation error', async () => {
+    seedS26UltraVariants();
+    const dialog = await openS26UltraLightBlueDetailSheet();
+
+    const qtyInput = within(dialog).getByDisplayValue('3');
+    fireEvent.change(qtyInput, { target: { value: '504' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Kaydet$/i }));
+
+    expect(
+      await within(dialog).findByText('Tek seferde en fazla ±500 adet stok değişikliği yapılabilir.')
+    ).toBeInTheDocument();
+
+    const storedVariants = JSON.parse(localStorage.getItem('stok_variants_v1') || '[]');
+    const unchanged = storedVariants.find(
+      (v: { model: string; storage: string; colorName: string }) =>
+        v.model === 'Galaxy S26 Ultra' &&
+        v.storage === '256 GB' &&
+        v.colorName === 'Açık Mavi'
+    );
+    expect(unchanged.quantity).toBe(3);
+  });
 });

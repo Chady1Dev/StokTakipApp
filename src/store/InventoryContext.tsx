@@ -9,6 +9,8 @@ import {
 } from 'react';
 import type {
   CloudConfig,
+  MemberRole,
+  MemberStatus,
   MonthlyTargetConfig,
   MovementType,
   NewVariantInput,
@@ -16,6 +18,7 @@ import type {
   PendingOperation,
   StockMovement,
   StockVariant,
+  StoreMemberProfile,
   SyncStatus,
   ThemeMode,
   UndoEntry,
@@ -49,11 +52,14 @@ import {
 import {
   type CloudAuthUser,
   MISSING_MIGRATION_004_TR_MESSAGE,
+  adminUpdateStoreMemberCloud,
   createLocalBroadcastSync,
   deleteVariantCloud,
   deleteVariantsByIdsCloud,
+  fetchAllStoreMembersCloud,
   fetchMonthlyTargetsCloud,
   fetchMovementsByDateRange,
+  fetchOrCreateMyMemberProfile,
   fetchStoreSnapshot,
   formatSupabaseError,
   getCloudSession,
@@ -65,10 +71,14 @@ import {
   replaceStoreInventoryCloud,
   resolveStaffNameFromEmail,
   rpcAdjustStock,
+  sendCloudPasswordReset,
+  signInCloudWithGoogle,
   signInCloudWithPassword,
   signOutCloudSession,
+  signUpCloudWithPassword,
   subscribeToAuthChanges,
   subscribeToStore,
+  updateCloudPassword,
   updateVariantFieldsCloud,
   uploadSeedToCloud,
   upsertMonthlyTargetCloud,
@@ -89,7 +99,31 @@ const STORAGE_KEYS = {
   cleanEpoch: 'stok_clean_epoch_v2',
   returnedIds: 'stok_returned_ids_v1',
   readCriticalNotifs: 'stok_read_critical_notifications_v1',
+  passwordRecovery: 'stok_password_recovery_v1',
 } as const;
+
+function readPasswordRecoveryFlag(): boolean {
+  try {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(STORAGE_KEYS.passwordRecovery) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePasswordRecoveryFlag(active: boolean): void {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return;
+    }
+    if (active) {
+      sessionStorage.setItem(STORAGE_KEYS.passwordRecovery, '1');
+    } else {
+      sessionStorage.removeItem(STORAGE_KEYS.passwordRecovery);
+    }
+  } catch {
+    // Depolama erişimi kısıtlı olabilir.
+  }
+}
 
 const CLEAN_EPOCH_VALUE = '2026-11-28-zero-reset';
 
@@ -188,6 +222,12 @@ export interface InventoryContextValue {
   syncStatus: SyncStatus;
   authUser: CloudAuthUser | null;
   authLoading: boolean;
+  memberProfile: StoreMemberProfile | null;
+  memberLoading: boolean;
+  memberError: string | null;
+  isPasswordRecovery: boolean;
+  storeMembers: StoreMemberProfile[];
+  storeMembersLoading: boolean;
   undoEntry: UndoEntry | null;
   dismissUndo: () => void;
   dismissSyncError: () => void;
@@ -195,6 +235,23 @@ export interface InventoryContextValue {
     email: string,
     password: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  signUpWithCredentials: (
+    fullName: string,
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; needsEmailConfirmation?: boolean; error?: string }>;
+  signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  requestPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  completePasswordReset: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  refreshMemberProfile: () => Promise<void>;
+  refreshStoreMembers: () => Promise<void>;
+  updateStoreMember: (params: {
+    targetUserId: string;
+    status: MemberStatus;
+    staffName?: string | null;
+    storeCode?: string | null;
+    role?: MemberRole | null;
+  }) => Promise<{ ok: boolean; member?: StoreMemberProfile; error?: string }>;
   signOutCloud: () => Promise<void>;
   adjustStock: (
     variantId: string,
@@ -432,10 +489,13 @@ function loadCachedAuthUser(): CloudAuthUser | null {
     typeof (stored as Record<string, unknown>).id === 'string' &&
     typeof (stored as Record<string, unknown>).email === 'string'
   ) {
-    const id = ((stored as Record<string, unknown>).id as string).trim();
-    const email = ((stored as Record<string, unknown>).email as string).trim();
+    const rec = stored as Record<string, unknown>;
+    const id = (rec.id as string).trim();
+    const email = (rec.email as string).trim();
+    const fullName =
+      typeof rec.fullName === 'string' && rec.fullName.trim() ? rec.fullName.trim() : undefined;
     if (id && email) {
-      return { id, email };
+      return { id, email, ...(fullName ? { fullName } : {}) };
     }
   }
   return null;
@@ -492,9 +552,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   });
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
   const [authUser, setAuthUser] = useState<CloudAuthUser | null>(initialAuthRef.current);
+  // Cold start: getCloudSession() token'ı doğrulamadan ensure_my_member_profile çalışmasın
   const [authLoading, setAuthLoading] = useState<boolean>(
-    () => initialCloudRef.current.enabled && !initialAuthRef.current
+    () => initialCloudRef.current.enabled
   );
+  const [memberProfile, setMemberProfile] = useState<StoreMemberProfile | null>(null);
+  const [memberLoading, setMemberLoading] = useState<boolean>(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(readPasswordRecoveryFlag);
+  const [storeMembers, setStoreMembers] = useState<StoreMemberProfile[]>([]);
+  const [storeMembersLoading, setStoreMembersLoading] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [monthlyTargets, setMonthlyTargets] = useState<Record<string, MonthlyTargetConfig>>(
     loadInitialMonthlyTargets
@@ -522,6 +589,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   cloudConfigRef.current = cloudConfig;
   const authUserRef = useRef(authUser);
   authUserRef.current = authUser;
+  const memberProfileRef = useRef(memberProfile);
+  memberProfileRef.current = memberProfile;
+  const isPasswordRecoveryRef = useRef(isPasswordRecovery);
+  isPasswordRecoveryRef.current = isPasswordRecovery;
+  const appliedMemberUserIdRef = useRef<string | null>(null);
   const monthlyTargetsRef = useRef(monthlyTargets);
   monthlyTargetsRef.current = monthlyTargets;
   const pendingOpsRef = useRef(pendingOps);
@@ -571,6 +643,12 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       clientIdRef.current,
       cloudConfig.storeCode || DEFAULT_STORE_CODE,
       () => {
+        if (
+          cloudConfigRef.current.enabled &&
+          (memberProfileRef.current?.status !== 'approved' || isPasswordRecoveryRef.current)
+        ) {
+          return;
+        }
         const rawVariants = readStorageJson<unknown>(STORAGE_KEYS.variants);
         const rawMovements = readStorageJson<unknown>(STORAGE_KEYS.movements);
         const sanitizedVariants = sanitizeStoredVariants(rawVariants);
@@ -615,6 +693,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     const cfg = cloudConfigRef.current;
     const queue = pendingOpsRef.current;
     if (!cfg.enabled || queue.length === 0) {
+      return;
+    }
+    if (memberProfileRef.current?.status !== 'approved' || isPasswordRecoveryRef.current) {
       return;
     }
 
@@ -795,22 +876,52 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       setAuthLoading(true);
     }
 
-    const persistAndApplyUser = (user: CloudAuthUser) => {
-      writeStorageJson(STORAGE_KEYS.authUser, user);
-      setAuthUser(user);
-      if (user.email) {
-        const resolved = resolveStaffNameFromEmail(user.email, staffListRef.current);
-        addStaffMemberRef.current(resolved);
-      }
-    };
-
-    const clearSessionUser = () => {
+    const clearSessionUser = (clearCache = true) => {
       try {
         localStorage.removeItem(STORAGE_KEYS.authUser);
       } catch {
         // Yoksay.
       }
+      writePasswordRecoveryFlag(false);
+      appliedMemberUserIdRef.current = null;
       setAuthUser(null);
+      setMemberProfile(null);
+      setMemberLoading(false);
+      setMemberError(null);
+      setStoreMembers([]);
+      setIsPasswordRecovery(false);
+      setSyncStatus((prev) => ({
+        ...prev,
+        errorMessage: undefined,
+        onlinePeers: [],
+      }));
+      if (clearCache) {
+        clearCachedInventoryClientState();
+        setVariants([]);
+        setMovements([]);
+        setMonthlyTargets({});
+        setUndoEntry(null);
+        setPendingOps([]);
+      }
+    };
+
+    const persistAndApplyUser = (user: CloudAuthUser) => {
+      const prevUserId = authUserRef.current?.id;
+      if (prevUserId && prevUserId !== user.id) {
+        // Kullanıcı değişiminde önceki hesabın önbelleği ve bekleyen kuyruğu temizlenir
+        clearCachedInventoryClientState();
+        appliedMemberUserIdRef.current = null;
+        setMemberProfile(null);
+        setMemberError(null);
+        setStoreMembers([]);
+        setVariants([]);
+        setMovements([]);
+        setMonthlyTargets({});
+        setUndoEntry(null);
+        setPendingOps([]);
+      }
+      writeStorageJson(STORAGE_KEYS.authUser, user);
+      setAuthUser(user);
     };
 
     const checkSession = async () => {
@@ -822,11 +933,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         if (res.user) {
           persistAndApplyUser(res.user);
         } else if (!res.retryableError) {
-          clearSessionUser();
+          clearSessionUser(true);
         }
       } catch {
         if (!cancelled && (typeof navigator === 'undefined' || navigator.onLine)) {
-          clearSessionUser();
+          clearSessionUser(true);
         }
       } finally {
         if (!cancelled) {
@@ -839,13 +950,17 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       if (cancelled) {
         return;
       }
+      if (event === 'PASSWORD_RECOVERY') {
+        writePasswordRecoveryFlag(true);
+        setIsPasswordRecovery(true);
+      }
       if (user) {
         persistAndApplyUser(user);
         setAuthLoading(false);
         return;
       }
       if (event === 'SIGNED_OUT') {
-        clearSessionUser();
+        clearSessionUser(true);
         setAuthLoading(false);
       }
     });
@@ -884,12 +999,23 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (authLoading || !authUser) {
+    if (authLoading || memberLoading || !authUser || isPasswordRecovery) {
       setSyncStatus((prev) => ({
         ...prev,
         mode: 'cloud',
-        state: 'syncing',
+        state: isPasswordRecovery ? 'synced' : 'syncing',
         onlinePeers: [],
+      }));
+      return;
+    }
+
+    if (memberProfile?.status !== 'approved') {
+      setSyncStatus((prev) => ({
+        ...prev,
+        mode: 'cloud',
+        state: 'synced',
+        onlinePeers: [],
+        errorMessage: undefined,
       }));
       return;
     }
@@ -1155,7 +1281,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   }, [
     cloudConfig,
     authLoading,
+    memberLoading,
     authUser?.id,
+    memberProfile?.status,
+    isPasswordRecovery,
     flushPendingQueue,
     reconnectNonce,
     clearReconnectTimer,
@@ -1683,6 +1812,21 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         patch.quantity !== undefined
           ? sanitizeNonNegativeInt(patch.quantity, existing.quantity)
           : existing.quantity;
+      const qtyDelta = nextQty - existing.quantity;
+      if (Math.abs(qtyDelta) > 500) {
+        return {
+          ok: false,
+          error: 'Tek seferde en fazla ±500 adet stok değişikliği yapılabilir.',
+        };
+      }
+      const qtyMovementType: MovementType = qtyDelta > 0 ? 'restock' : 'adjust';
+      const qtyMovementNote: string | undefined =
+        qtyDelta > 0
+          ? qtyDelta > 1
+            ? 'Toplu stok girişi'
+            : undefined
+          : 'Stok sayım düzeltmesi';
+
       const nextMinStock =
         patch.minStock !== undefined
           ? sanitizeNonNegativeInt(patch.minStock, existing.minStock)
@@ -1733,7 +1877,6 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       writeStorageJson(STORAGE_KEYS.variants, nextVariants);
       setVariants(nextVariants);
 
-      const qtyDelta = nextQty - existing.quantity;
       let optimisticMovement: StockMovement | null = null;
       if (qtyDelta !== 0) {
         optimisticMovement = {
@@ -1743,17 +1886,29 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           modelSnapshot: updated.model,
           storageSnapshot: updated.storage,
           colorSnapshot: updated.colorName,
-          type: 'adjust',
+          type: qtyMovementType,
           delta: qtyDelta,
           prevQty: existing.quantity,
           newQty: nextQty,
           staffName: actor,
-          note: 'Varyant düzenleme ile güncellendi',
+          note: qtyMovementNote,
           createdAt: nowIso,
         };
         const nextMovements = [optimisticMovement, ...movementsRef.current].slice(0, 300);
         writeStorageJson(STORAGE_KEYS.movements, nextMovements);
         setMovements(nextMovements);
+
+        if (qtyDelta > 0) {
+          setUndoEntry({
+            id: generateUuid(),
+            variantId: existing.id,
+            delta: qtyDelta,
+            label: `${updated.model} ${updated.storage} ${updated.colorName} (+${qtyDelta})`,
+            originalMovementId: optimisticMovement.id,
+            originalMovementType: 'restock',
+            createdAt: Date.now(),
+          });
+        }
       }
 
       notifyLocalTabs();
@@ -1796,9 +1951,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             const res = await rpcAdjustStock(cfg, {
               variantId: id,
               delta: qtyDelta,
-              type: 'adjust',
+              type: qtyMovementType,
               staffName: actor,
-              note: 'Varyant düzenleme ile güncellendi',
+              note: qtyMovementNote,
             });
             setVariants((prev) => {
               const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
@@ -1819,15 +1974,18 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           if (!isRetryableSyncError(err)) {
-            const rolledVariants = variantsRef.current.map((v) => (v.id === id ? existing : v));
-            writeStorageJson(STORAGE_KEYS.variants, rolledVariants);
-            setVariants(rolledVariants);
             if (optimisticMovement) {
               const localMovId = optimisticMovement.id;
+              setUndoEntry((prev) =>
+                prev?.originalMovementId === localMovId ? null : prev
+              );
               const rolledMovements = movementsRef.current.filter((m) => m.id !== localMovId);
               writeStorageJson(STORAGE_KEYS.movements, rolledMovements);
               setMovements(rolledMovements);
             }
+            const rolledVariants = variantsRef.current.map((v) => (v.id === id ? existing : v));
+            writeStorageJson(STORAGE_KEYS.variants, rolledVariants);
+            setVariants(rolledVariants);
             return {
               ok: false,
               error: formatSupabaseError(err, 'Varyant güncellenemedi.'),
@@ -1838,7 +1996,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             id: generateUuid(),
             kind: 'upsert',
             createdAt: nowIso,
-            payload: { variant: updated },
+            payload: {
+              variant: qtyDelta !== 0 ? { ...updated, quantity: existing.quantity } : updated,
+            },
           });
           if (qtyDelta !== 0) {
             enqueueOp({
@@ -1848,9 +2008,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               payload: {
                 variantId: id,
                 delta: qtyDelta,
-                type: 'adjust',
+                type: qtyMovementType,
                 staffName: actor,
-                note: 'Varyant düzenleme ile güncellendi',
+                note: qtyMovementNote,
                 localMovementId: optimisticMovement?.id,
               },
             });
@@ -2290,6 +2450,185 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   );
   addStaffMemberRef.current = addStaffMember;
 
+  const applyMemberProfile = useCallback((profile: StoreMemberProfile, userId: string) => {
+    if (authUserRef.current?.id !== userId || profile.userId !== userId) {
+      return;
+    }
+    setMemberError(null);
+    setMemberProfile(profile);
+    if (profile.status === 'rejected' || profile.status === 'disabled') {
+      clearCachedInventoryClientState();
+      setVariants([]);
+      setMovements([]);
+      setMonthlyTargets({});
+      setUndoEntry(null);
+      setPendingOps([]);
+      return;
+    }
+    if (profile.status === 'approved' && appliedMemberUserIdRef.current !== userId) {
+      appliedMemberUserIdRef.current = userId;
+      const resolvedStaff =
+        profile.staffName?.trim() ||
+        resolveStaffNameFromEmail(profile.email, staffListRef.current);
+      addStaffMemberRef.current(resolvedStaff);
+    }
+  }, []);
+
+  const refreshMemberProfile = useCallback(async () => {
+    const cfg = cloudConfigRef.current;
+    const user = authUserRef.current;
+    if (!cfg.enabled || !cfg.url || !cfg.anonKey || !user) {
+      setMemberProfile(null);
+      setMemberError(null);
+      setMemberLoading(false);
+      return;
+    }
+    setMemberLoading(true);
+    setMemberError(null);
+    try {
+      const { profile } = await fetchOrCreateMyMemberProfile(cfg, user);
+      if (authUserRef.current?.id !== user.id) {
+        return;
+      }
+      applyMemberProfile(profile, user.id);
+    } catch (err) {
+      if (authUserRef.current?.id === user.id) {
+        setMemberError(formatSupabaseError(err, 'Üyelik durumu kontrol edilemedi. Bağlantınızı kontrol edip tekrar deneyin.'));
+      }
+    } finally {
+      if (authUserRef.current?.id === user.id) {
+        setMemberLoading(false);
+      }
+    }
+  }, [applyMemberProfile]);
+
+  const refreshStoreMembers = useCallback(async () => {
+    const cfg = cloudConfigRef.current;
+    const userId = authUserRef.current?.id;
+    const currentMember = memberProfileRef.current;
+    if (
+      !cfg.enabled ||
+      !cfg.url ||
+      !cfg.anonKey ||
+      !userId ||
+      currentMember?.status !== 'approved' ||
+      currentMember.role !== 'super_admin'
+    ) {
+      return;
+    }
+    setStoreMembersLoading(true);
+    try {
+      const rows = await fetchAllStoreMembersCloud(cfg);
+      if (authUserRef.current?.id !== userId) {
+        return;
+      }
+      setStoreMembers(rows);
+    } catch (err) {
+      if (authUserRef.current?.id === userId) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          errorMessage: formatSupabaseError(err, 'Ekip listesi alınamadı.'),
+        }));
+      }
+    } finally {
+      if (authUserRef.current?.id === userId) {
+        setStoreMembersLoading(false);
+      }
+    }
+  }, []);
+
+  // Oturum açıldığında üyelik profilini ve (süper admin ise) ekip listesini getir
+  useEffect(() => {
+    if (
+      !cloudConfig.enabled ||
+      !cloudConfig.url ||
+      !cloudConfig.anonKey ||
+      isSecretSupabaseKey(cloudConfig.anonKey)
+    ) {
+      setMemberProfile(null);
+      setMemberError(null);
+      setMemberLoading(false);
+      setStoreMembers([]);
+      appliedMemberUserIdRef.current = null;
+      return;
+    }
+
+    if (authLoading) {
+      return;
+    }
+
+    if (!authUser) {
+      setMemberProfile(null);
+      setMemberError(null);
+      setMemberLoading(false);
+      setStoreMembers([]);
+      appliedMemberUserIdRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    setMemberLoading(true);
+    setMemberError(null);
+
+    void (async () => {
+      try {
+        const { profile } = await fetchOrCreateMyMemberProfile(cloudConfig, authUser);
+        if (cancelled) {
+          return;
+        }
+        applyMemberProfile(profile, authUser.id);
+      } catch (err) {
+        if (!cancelled) {
+          setMemberError(
+            formatSupabaseError(
+              err,
+              'Üyelik durumu kontrol edilemedi. Bağlantınızı kontrol edip tekrar deneyin.'
+            )
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setMemberLoading(false);
+        }
+      }
+    })();
+
+    const handleOnlineMemberRetry = () => {
+      if (authUserRef.current?.id === authUser.id && !memberProfileRef.current) {
+        void refreshMemberProfile();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnlineMemberRetry);
+    }
+
+    return () => {
+      cancelled = true;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnlineMemberRetry);
+      }
+    };
+  }, [cloudConfig, authLoading, authUser?.id, applyMemberProfile, refreshMemberProfile]);
+
+  useEffect(() => {
+    if (
+      cloudConfig.enabled &&
+      !memberLoading &&
+      memberProfile?.status === 'approved' &&
+      memberProfile.role === 'super_admin'
+    ) {
+      void refreshStoreMembers();
+    } else if (!memberProfile || memberProfile.role !== 'super_admin') {
+      setStoreMembers([]);
+    }
+  }, [
+    cloudConfig.enabled,
+    memberLoading,
+    memberProfile?.status,
+    memberProfile?.role,
+    refreshStoreMembers,
+  ]);
+
   const signInWithCredentials = useCallback(
     async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
       const cfg = cloudConfigRef.current;
@@ -2304,13 +2643,107 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       writeStorageJson(STORAGE_KEYS.authUser, res.user);
       setAuthUser(res.user);
-      if (res.user.email) {
-        const resolved = resolveStaffNameFromEmail(res.user.email, staffListRef.current);
-        addStaffMember(resolved);
-      }
       return { ok: true };
     },
-    [addStaffMember]
+    []
+  );
+
+  const signUpWithCredentials = useCallback(
+    async (
+      fullName: string,
+      email: string,
+      password: string
+    ): Promise<{ ok: boolean; needsEmailConfirmation?: boolean; error?: string }> => {
+      const cfg = cloudConfigRef.current;
+      if (!cfg.enabled || !cfg.url || !cfg.anonKey) {
+        return { ok: false, error: 'Bulut bağlantısı yapılandırılmamış.' };
+      }
+
+      const res = await signUpCloudWithPassword(cfg, fullName, email, password);
+      if (!res.ok) {
+        return res;
+      }
+      if (!res.needsEmailConfirmation && res.user) {
+        writeStorageJson(STORAGE_KEYS.authUser, res.user);
+        setAuthUser(res.user);
+      }
+      return { ok: true, needsEmailConfirmation: res.needsEmailConfirmation };
+    },
+    []
+  );
+
+  const signInWithGoogle = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const cfg = cloudConfigRef.current;
+    if (!cfg.enabled || !cfg.url || !cfg.anonKey) {
+      return { ok: false, error: 'Bulut bağlantısı yapılandırılmamış.' };
+    }
+    return signInCloudWithGoogle(cfg);
+  }, []);
+
+  const requestPasswordReset = useCallback(
+    async (email: string): Promise<{ ok: boolean; error?: string }> => {
+      const cfg = cloudConfigRef.current;
+      if (!cfg.enabled || !cfg.url || !cfg.anonKey) {
+        return { ok: false, error: 'Bulut bağlantısı yapılandırılmamış.' };
+      }
+      return sendCloudPasswordReset(cfg, email);
+    },
+    []
+  );
+
+  const completePasswordReset = useCallback(
+    async (newPassword: string): Promise<{ ok: boolean; error?: string }> => {
+      const cfg = cloudConfigRef.current;
+      if (!cfg.enabled || !cfg.url || !cfg.anonKey) {
+        return { ok: false, error: 'Bulut bağlantısı yapılandırılmamış.' };
+      }
+      const res = await updateCloudPassword(cfg, newPassword);
+      if (!res.ok) {
+        return res;
+      }
+      writePasswordRecoveryFlag(false);
+      setIsPasswordRecovery(false);
+      return { ok: true };
+    },
+    []
+  );
+
+  const updateStoreMember = useCallback(
+    async (params: {
+      targetUserId: string;
+      status: MemberStatus;
+      staffName?: string | null;
+      storeCode?: string | null;
+      role?: MemberRole | null;
+    }): Promise<{ ok: boolean; member?: StoreMemberProfile; error?: string }> => {
+      const cfg = cloudConfigRef.current;
+      const actorId = authUserRef.current?.id;
+      if (!cfg.enabled || !cfg.url || !cfg.anonKey || !actorId) {
+        return { ok: false, error: 'Bulut bağlantısı yapılandırılmamış.' };
+      }
+      try {
+        const updated = await adminUpdateStoreMemberCloud(cfg, params);
+        if (authUserRef.current?.id !== actorId) {
+          return { ok: false, error: 'Oturum değiştiği için işlem iptal edildi.' };
+        }
+        setStoreMembers((prev) =>
+          prev.map((m) => (m.userId === updated.userId ? updated : m))
+        );
+        if (updated.userId === actorId) {
+          setMemberProfile(updated);
+          if (updated.staffName?.trim()) {
+            addStaffMemberRef.current(updated.staffName.trim());
+          }
+        }
+        return { ok: true, member: updated };
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatSupabaseError(err, 'Üyelik durumu güncellenemedi.'),
+        };
+      }
+    },
+    []
   );
 
   const signOutCloud = useCallback(async () => {
@@ -2321,29 +2754,71 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
     const cfg = cloudConfigRef.current;
     if (cfg.enabled) {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
-        await signOutCloudSession(cfg);
+        await Promise.race([
+          signOutCloudSession(cfg),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => reject(new Error('signout_timeout')), 3000);
+          }),
+        ]);
       } catch {
-        // Ağ hatası olsa bile yerel oturum temizlenir.
+        // Ağ hatası veya zaman aşımında Supabase oturum anahtarlarını yerelden temizle.
+        try {
+          for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+            const key = localStorage.key(i);
+            if (key && /^sb-.*-auth-token/i.test(key)) {
+              localStorage.removeItem(key);
+            }
+          }
+        } catch {
+          // Depolama erişimi kısıtlı olabilir.
+        }
+      } finally {
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+        }
       }
     }
 
     try {
-      localStorage.removeItem(STORAGE_KEYS.authUser);
-      localStorage.removeItem(STORAGE_KEYS.variants);
-      localStorage.removeItem(STORAGE_KEYS.movements);
+      if (typeof window !== 'undefined') {
+        const hasAuthParams =
+          /(?:^|[#&?])(access_token|refresh_token|code)=/i.test(
+            `${window.location.search}${window.location.hash}`
+          );
+        if (hasAuthParams) {
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      }
     } catch {
       // Yoksay.
     }
 
+    try {
+      localStorage.removeItem(STORAGE_KEYS.authUser);
+    } catch {
+      // Yoksay.
+    }
+    writePasswordRecoveryFlag(false);
+    clearCachedInventoryClientState();
+
+    appliedMemberUserIdRef.current = null;
     setAuthUser(null);
+    setMemberProfile(null);
+    setMemberError(null);
+    setMemberLoading(false);
+    setStoreMembers([]);
+    setIsPasswordRecovery(false);
     setVariants([]);
     setMovements([]);
+    setMonthlyTargets({});
     setUndoEntry(null);
+    setPendingOps([]);
     setSyncStatus({
       mode: cfg.enabled ? 'cloud' : 'local',
       state: 'synced',
-      pendingCount: pendingOpsRef.current.length,
+      pendingCount: 0,
       onlinePeers: [],
       errorMessage: undefined,
     });
@@ -2600,7 +3075,13 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         });
 
       const cfg = cloudConfigRef.current;
-      if (cfg.enabled && cfg.url && cfg.anonKey && authUserRef.current) {
+      if (
+        cfg.enabled &&
+        cfg.url &&
+        cfg.anonKey &&
+        authUserRef.current &&
+        memberProfileRef.current?.status === 'approved'
+      ) {
         try {
           const remote = await fetchMovementsByDateRange(cfg, startIso, endIso);
           return { movements: remote, source: 'cloud' };
@@ -2684,7 +3165,13 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       setMonthlyTargets(nextMap);
 
       const cfg = cloudConfigRef.current;
-      if (cfg.enabled && cfg.url && cfg.anonKey && authUserRef.current) {
+      if (
+        cfg.enabled &&
+        cfg.url &&
+        cfg.anonKey &&
+        authUserRef.current &&
+        memberProfileRef.current?.status === 'approved'
+      ) {
         try {
           const saved = await upsertMonthlyTargetCloud(cfg, nextTarget);
           setMonthlyTargets((prev) => {
@@ -2716,10 +3203,23 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     syncStatus,
     authUser,
     authLoading,
+    memberProfile,
+    memberLoading,
+    memberError,
+    isPasswordRecovery,
+    storeMembers,
+    storeMembersLoading,
     undoEntry,
     dismissUndo,
     dismissSyncError,
     signInWithCredentials,
+    signUpWithCredentials,
+    signInWithGoogle,
+    requestPasswordReset,
+    completePasswordReset,
+    refreshMemberProfile,
+    refreshStoreMembers,
+    updateStoreMember,
     signOutCloud,
     adjustStock,
     undoLastAction,

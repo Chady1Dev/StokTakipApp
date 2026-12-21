@@ -8,8 +8,10 @@ import {
   Moon,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sun,
   Upload,
+  User,
   UserCheck,
   Volume2,
   VolumeX,
@@ -17,6 +19,7 @@ import {
 import { useInventory } from '../../store/InventoryContext';
 import { MAX_BACKUP_FILE_BYTES } from '../../utils/validation';
 import { ModelLinksSection } from './ModelLinksSection';
+import { TeamApprovalSection } from './TeamApprovalSection';
 
 export interface SettingsViewProps {
   focusSection?: 'model-links' | null;
@@ -38,6 +41,11 @@ export function SettingsView({
     cloudConfig,
     syncStatus,
     authUser,
+    memberProfile,
+    storeMembers,
+    storeMembersLoading,
+    refreshStoreMembers,
+    updateStoreMember,
     signOutCloud,
     reconnectCloud,
     flushPendingQueue,
@@ -51,7 +59,20 @@ export function SettingsView({
   );
   const [confirmReset, setConfirmReset] = useState(false);
   const [flushing, setFlushing] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleSignOut = async () => {
+    if (signingOut) {
+      return;
+    }
+    setSigningOut(true);
+    try {
+      await signOutCloud();
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   const handleExportBackup = () => {
     const json = exportJsonBackup();
@@ -110,8 +131,84 @@ export function SettingsView({
     });
   };
 
+  const isSuperAdmin =
+    cloudConfig.enabled &&
+    memberProfile?.role === 'super_admin' &&
+    memberProfile?.status === 'approved';
+
+  const displayAccountName =
+    memberProfile?.staffName?.trim() ||
+    memberProfile?.fullName?.trim() ||
+    authUser?.fullName?.trim() ||
+    '';
+
   return (
     <div className="space-y-3.5">
+      {/* Aktif Hesap & Hızlı Çıkış */}
+      {authUser && (
+        <section
+          aria-label="Aktif Hesap"
+          className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 p-4 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                isSuperAdmin
+                  ? 'bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300'
+                  : 'bg-slate-100 dark:bg-[#1B2438] text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {isSuperAdmin ? (
+                <ShieldCheck className="w-5 h-5" />
+              ) : (
+                <User className="w-5 h-5" />
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                  Aktif Hesap
+                </p>
+                {isSuperAdmin && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#E8ECFA] dark:bg-blue-500/20 text-[#1428A0] dark:text-blue-300 text-[9px] font-extrabold shrink-0">
+                    Süper Admin
+                  </span>
+                )}
+              </div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-slate-50 truncate">
+                {authUser.email}
+              </p>
+              {displayAccountName && (
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                  {displayAccountName}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={() => void handleSignOut()}
+            className="min-h-[42px] px-3.5 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform disabled:opacity-60"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>{signingOut ? 'Çıkış yapılıyor...' : 'Çıkış Yap'}</span>
+          </button>
+        </section>
+      )}
+
+      {/* Süper Admin Ekip & Başvurular Paneli */}
+      {isSuperAdmin && authUser && (
+        <TeamApprovalSection
+          members={storeMembers}
+          currentUserId={authUser.id}
+          loading={storeMembersLoading}
+          onRefresh={refreshStoreMembers}
+          onUpdateMember={updateStoreMember}
+        />
+      )}
+
       {/* Aktif Danışman */}
       <section className="rounded-3xl bg-white dark:bg-[#131A2A] border border-slate-200/80 dark:border-slate-800 p-4 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] space-y-3">
         <div className="flex items-center gap-2.5">
@@ -261,27 +358,6 @@ export function SettingsView({
           <Lock className="w-3.5 h-3.5 shrink-0" />
           <span>Bulut ayarları dış müdahaleye karşı korumalıdır.</span>
         </div>
-
-        {authUser && (
-          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                Aktif Hesap
-              </p>
-              <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">
-                {authUser.email}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void signOutCloud()}
-              className="min-h-[40px] px-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Çıkış Yap</span>
-            </button>
-          </div>
-        )}
       </section>
 
       {/* Uygulama Tercihleri */}

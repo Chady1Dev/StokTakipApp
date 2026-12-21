@@ -1,12 +1,15 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   CloudConfig,
+  MemberRole,
+  MemberStatus,
   MonthlyTargetConfig,
   MovementType,
   OnlinePeer,
   SeriesName,
   StockMovement,
   StockVariant,
+  StoreMemberProfile,
   SyncStatus,
 } from '../types/inventory';
 import { DEFAULT_STORE_CODE } from '../data/seedData';
@@ -17,9 +20,67 @@ import {
 import { normalizeTurkish } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 
+export const SUPER_ADMIN_EMAIL = 'admin@example.com';
+
 export interface CloudAuthUser {
   id: string;
   email: string;
+  fullName?: string;
+}
+
+interface StoreMemberRow {
+  user_id: string;
+  email: string;
+  full_name: string | null;
+  staff_name: string | null;
+  store_code: string;
+  role: string;
+  status: string;
+  auth_provider: string;
+  created_at: string;
+  updated_at: string;
+  approved_at: string | null;
+  approved_by: string | null;
+}
+
+function rowToStoreMember(row: StoreMemberRow): StoreMemberProfile {
+  const role: MemberRole = row.role === 'super_admin' ? 'super_admin' : 'member';
+  const status: MemberStatus =
+    row.status === 'approved' ||
+    row.status === 'rejected' ||
+    row.status === 'disabled'
+      ? row.status
+      : 'pending';
+  return {
+    userId: row.user_id,
+    email: row.email,
+    ...(row.full_name ? { fullName: row.full_name } : {}),
+    ...(row.staff_name ? { staffName: row.staff_name } : {}),
+    storeCode: row.store_code || DEFAULT_STORE_CODE,
+    role,
+    status,
+    authProvider: row.auth_provider || 'email',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.approved_at ? { approvedAt: row.approved_at } : {}),
+    ...(row.approved_by ? { approvedBy: row.approved_by } : {}),
+  };
+}
+
+function extractUserFullName(
+  userMetadata?: Record<string, unknown> | null
+): string | undefined {
+  if (!userMetadata) {
+    return undefined;
+  }
+  const raw =
+    typeof userMetadata.full_name === 'string'
+      ? userMetadata.full_name
+      : typeof userMetadata.name === 'string'
+        ? userMetadata.name
+        : '';
+  const clean = raw.trim();
+  return clean || undefined;
 }
 
 interface StockVariantRow {
@@ -400,7 +461,7 @@ function getSupabaseClient(config: CloudConfig): SupabaseClient {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: false,
+      detectSessionInUrl: true,
     },
     realtime: {
       params: {
@@ -1225,18 +1286,108 @@ function mapAuthErrorMessage(err: unknown): string {
         : '';
 
   if (/Invalid login credentials/i.test(message)) {
-    return 'E-posta veya erişim anahtarı hatalı.';
+    return 'E-posta veya şifre hatalı.';
   }
   if (/Email not confirmed/i.test(message)) {
-    return 'Hesap henüz onaylanmamış. Yöneticiden Supabase üzerinden kullanıcıyı onaylamasını isteyin.';
+    return 'E-posta adresiniz henüz doğrulanmadı. Lütfen gelen kutunuzu (ve spam klasörünü) kontrol edin.';
+  }
+  if (/User already registered|already exists/i.test(message)) {
+    return 'Bu e-posta adresi ile zaten bir hesap kayıtlı. Giriş yapmayı veya şifrenizi sıfırlamayı deneyin.';
+  }
+  if (/Password is known to be weak|pwned|leaked/i.test(message)) {
+    return 'Bu şifre yaygın veya sızdırılmış olduğu için güvenli değil. Lütfen daha güçlü bir şifre seçin.';
+  }
+  if (/Password should be at least|weak password/i.test(message)) {
+    return 'Şifreniz güvenlik gereksinimlerini karşılamıyor. Lütfen daha uzun ve güçlü bir şifre girin.';
+  }
+  if (/otp_expired|link is invalid or has expired|token has expired/i.test(message)) {
+    return 'Bağlantının süresi dolmuş veya geçersiz. Lütfen yeni bir şifre sıfırlama bağlantısı isteyin.';
+  }
+  if (/user_banned|User is banned/i.test(message)) {
+    return 'Bu hesap erişime kapatılmıştır. Lütfen süper admin ile iletişime geçin.';
+  }
+  if (/email_address_invalid|Unable to validate email address/i.test(message)) {
+    return 'Geçersiz e-posta adresi biçimi. Lütfen kontrol edip tekrar deneyin.';
+  }
+  if (/email_address_not_authorized/i.test(message)) {
+    return 'Bu e-posta adresine gönderim izni bulunmuyor. Supabase SMTP ayarlarını kontrol edin.';
+  }
+  if (/Auth session missing|JWT expired|invalid_grant/i.test(message)) {
+    return 'Oturum süreniz doldu. Lütfen tekrar giriş yapın.';
+  }
+  if (/provider is not enabled|Unsupported provider/i.test(message)) {
+    return 'Google ile giriş henüz etkinleştirilmemiş. Lütfen Supabase → Authentication → Providers → Google ayarını açın.';
+  }
+  if (/Signup is disabled|Signups not allowed/i.test(message)) {
+    return 'Yeni üye kayıtları şu anda kapalı görünüyor. Lütfen yöneticiyle iletişime geçin.';
+  }
+  if (/Email rate limit exceeded|over_email_send_rate_limit/i.test(message)) {
+    return 'Çok fazla e-posta gönderim isteği yapıldı. Lütfen birkaç dakika sonra tekrar deneyin.';
+  }
+  if (/New password should be different/i.test(message)) {
+    return 'Yeni şifreniz mevcut şifrenizden farklı olmalıdır.';
   }
   if (/Too many requests|rate limit/i.test(message)) {
-    return 'Çok fazla hatalı deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.';
+    return 'Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.';
   }
-  if (/Failed to fetch|NetworkError|fetch/i.test(message)) {
+  if (/Failed to fetch|NetworkError|Load failed/i.test(message)) {
     return 'Sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edin.';
   }
-  return message || 'Giriş yapılamadı. Bilgilerinizi kontrol edin.';
+  return message || 'İşlem tamamlanamadı. Bilgilerinizi kontrol edin.';
+}
+
+function isMissingMemberSchemaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const e = err as { code?: string; message?: string; status?: number };
+  const code = String(e.code ?? '');
+  const msg = String(e.message ?? '');
+  const mentionsMemberSchema = /store_members|ensure_my_member_profile/i.test(msg);
+  return (
+    mentionsMemberSchema &&
+    (code === '42883' ||
+      code === '42P01' ||
+      code === 'PGRST202' ||
+      code === 'PGRST205' ||
+      /Could not find the function|Could not find the table/i.test(msg))
+  );
+}
+
+function buildFallbackMemberProfile(
+  user: CloudAuthUser,
+  storeCode: string
+): StoreMemberProfile {
+  const email = user.email.trim().toLowerCase();
+  const isLegacyOrAdmin =
+    email === SUPER_ADMIN_EMAIL || email.endsWith('@teknosa.app');
+  const nowIso = new Date().toISOString();
+  return {
+    userId: user.id,
+    email,
+    ...(user.fullName ? { fullName: user.fullName } : {}),
+    staffName:
+      email === SUPER_ADMIN_EMAIL
+        ? user.fullName || 'Çağdaş'
+        : isLegacyOrAdmin
+          ? resolveStaffNameFromEmail(email)
+          : undefined,
+    storeCode: storeCode || DEFAULT_STORE_CODE,
+    role: email === SUPER_ADMIN_EMAIL ? 'super_admin' : 'member',
+    // Bilinmeyen e-postalar için fail-closed (pending) davranışı
+    status: isLegacyOrAdmin ? 'approved' : 'pending',
+    authProvider: 'email',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    ...(isLegacyOrAdmin ? { approvedAt: nowIso } : {}),
+  };
+}
+
+function getAuthRedirectUrl(): string | undefined {
+  if (typeof window === 'undefined' || !window.location?.origin) {
+    return undefined;
+  }
+  return window.location.origin;
 }
 
 function isRetryableAuthError(err: unknown): boolean {
@@ -1266,10 +1417,14 @@ export async function getCloudSession(
       if (data.session.access_token) {
         void client.realtime.setAuth(data.session.access_token);
       }
+      const fullName = extractUserFullName(
+        data.session.user.user_metadata as Record<string, unknown> | undefined
+      );
       return {
         user: {
           id: data.session.user.id,
           email: data.session.user.email ?? '',
+          ...(fullName ? { fullName } : {}),
         },
         retryableError: false,
       };
@@ -1289,19 +1444,18 @@ export async function signInCloudWithPassword(
   password: string
 ): Promise<{ ok: true; user: CloudAuthUser } | { ok: false; error: string }> {
   const email = normalizeLoginEmail(rawEmail);
-  const cleanPassword = password.trim();
   if (!email) {
-    return { ok: false, error: 'Lütfen danışman e-postasını veya adını girin.' };
+    return { ok: false, error: 'Lütfen e-posta adresinizi veya kısa adınızı girin.' };
   }
-  if (!cleanPassword) {
-    return { ok: false, error: 'Lütfen erişim anahtarını girin.' };
+  if (!password) {
+    return { ok: false, error: 'Lütfen şifrenizi girin.' };
   }
 
   try {
     const client = getSupabaseClient(config);
     const { data, error } = await client.auth.signInWithPassword({
       email,
-      password: cleanPassword,
+      password,
     });
     if (error || !data.user) {
       return { ok: false, error: mapAuthErrorMessage(error) };
@@ -1309,11 +1463,15 @@ export async function signInCloudWithPassword(
     if (data.session?.access_token) {
       void client.realtime.setAuth(data.session.access_token);
     }
+    const fullName = extractUserFullName(
+      data.user.user_metadata as Record<string, unknown> | undefined
+    );
     return {
       ok: true,
       user: {
         id: data.user.id,
         email: data.user.email ?? email,
+        ...(fullName ? { fullName } : {}),
       },
     };
   } catch (err) {
@@ -1321,9 +1479,232 @@ export async function signInCloudWithPassword(
   }
 }
 
+export async function signUpCloudWithPassword(
+  config: CloudConfig,
+  fullName: string,
+  rawEmail: string,
+  password: string
+): Promise<
+  | { ok: true; user: CloudAuthUser | null; needsEmailConfirmation: boolean }
+  | { ok: false; error: string }
+> {
+  const cleanName = fullName.trim();
+  const email = rawEmail.trim().toLowerCase();
+  if (!cleanName || cleanName.length < 2) {
+    return { ok: false, error: 'Lütfen adınızı ve soyadınızı girin.' };
+  }
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: 'Lütfen geçerli bir e-posta adresi girin.' };
+  }
+  if (email.endsWith('@teknosa.app')) {
+    return {
+      ok: false,
+      error: 'Yeni üyelik için lütfen gerçek bir e-posta adresi kullanın.',
+    };
+  }
+  if (!password || password.length < 6) {
+    return { ok: false, error: 'Şifreniz en az 6 karakter olmalıdır.' };
+  }
+
+  try {
+    const client = getSupabaseClient(config);
+    const redirectTo = getAuthRedirectUrl();
+    const { data, error } = await client.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { full_name: cleanName },
+        ...(redirectTo ? { emailRedirectTo: redirectTo } : {}),
+      },
+    });
+    if (error) {
+      return { ok: false, error: mapAuthErrorMessage(error) };
+    }
+    if (data.session?.access_token) {
+      void client.realtime.setAuth(data.session.access_token);
+    }
+    const createdUser = data.user
+      ? {
+          id: data.user.id,
+          email: data.user.email ?? email,
+          fullName: cleanName,
+        }
+      : null;
+    return {
+      ok: true,
+      user: createdUser,
+      needsEmailConfirmation: !data.session,
+    };
+  } catch (err) {
+    return { ok: false, error: mapAuthErrorMessage(err) };
+  }
+}
+
+export async function signInCloudWithGoogle(
+  config: CloudConfig
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const client = getSupabaseClient(config);
+    const redirectTo = getAuthRedirectUrl();
+    const { error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        ...(redirectTo ? { redirectTo } : {}),
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+    if (error) {
+      return { ok: false, error: mapAuthErrorMessage(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: mapAuthErrorMessage(err) };
+  }
+}
+
+export async function sendCloudPasswordReset(
+  config: CloudConfig,
+  rawEmail: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: 'Lütfen geçerli bir e-posta adresi girin.' };
+  }
+  if (email.endsWith('@teknosa.app')) {
+    return {
+      ok: false,
+      error:
+        'Eski mağaza hesaplarına (@teknosa.app) şifre sıfırlama e-postası gönderilemez. Yönetici ile iletişime geçin.',
+    };
+  }
+
+  try {
+    const client = getSupabaseClient(config);
+    const redirectTo = getAuthRedirectUrl();
+    const { error } = await client.auth.resetPasswordForEmail(
+      email,
+      redirectTo ? { redirectTo } : undefined
+    );
+    if (error) {
+      return { ok: false, error: mapAuthErrorMessage(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: mapAuthErrorMessage(err) };
+  }
+}
+
+export async function updateCloudPassword(
+  config: CloudConfig,
+  newPassword: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!newPassword || newPassword.length < 6) {
+    return { ok: false, error: 'Yeni şifreniz en az 6 karakter olmalıdır.' };
+  }
+
+  try {
+    const client = getSupabaseClient(config);
+    const { error } = await client.auth.updateUser({ password: newPassword });
+    if (error) {
+      return { ok: false, error: mapAuthErrorMessage(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: mapAuthErrorMessage(err) };
+  }
+}
+
+export async function fetchOrCreateMyMemberProfile(
+  config: CloudConfig,
+  user: CloudAuthUser
+): Promise<{ profile: StoreMemberProfile; error?: string; missingSchema?: boolean }> {
+  const storeCode = config.storeCode || DEFAULT_STORE_CODE;
+  try {
+    const client = getSupabaseClient(config);
+    const { data, error } = await client.rpc('ensure_my_member_profile', {
+      p_full_name: user.fullName ?? null,
+      p_store_code: storeCode,
+    });
+    if (error) {
+      if (isMissingMemberSchemaError(error)) {
+        return {
+          profile: buildFallbackMemberProfile(user, storeCode),
+          missingSchema: true,
+        };
+      }
+      throw error;
+    }
+    const row = Array.isArray(data) ? (data[0] as StoreMemberRow | undefined) : (data as StoreMemberRow | null);
+    if (row && row.user_id) {
+      return { profile: rowToStoreMember(row) };
+    }
+    return { profile: buildFallbackMemberProfile(user, storeCode) };
+  } catch (err) {
+    if (isMissingMemberSchemaError(err)) {
+      return {
+        profile: buildFallbackMemberProfile(user, storeCode),
+        missingSchema: true,
+      };
+    }
+    throw err;
+  }
+}
+
+export async function fetchAllStoreMembersCloud(
+  config: CloudConfig
+): Promise<StoreMemberProfile[]> {
+  const client = getSupabaseClient(config);
+  const { data, error } = await client
+    .from('store_members')
+    .select(
+      'user_id, email, full_name, staff_name, store_code, role, status, auth_provider, created_at, updated_at, approved_at, approved_by'
+    )
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    if (isMissingMemberSchemaError(error)) {
+      return [];
+    }
+    throw error;
+  }
+
+  return ((data ?? []) as StoreMemberRow[]).map(rowToStoreMember);
+}
+
+export async function adminUpdateStoreMemberCloud(
+  config: CloudConfig,
+  params: {
+    targetUserId: string;
+    status: MemberStatus;
+    staffName?: string | null;
+    storeCode?: string | null;
+    role?: MemberRole | null;
+  }
+): Promise<StoreMemberProfile> {
+  const client = getSupabaseClient(config);
+  const { data, error } = await client.rpc('admin_update_store_member', {
+    p_target_user_id: params.targetUserId,
+    p_status: params.status,
+    p_staff_name: params.staffName === undefined ? null : params.staffName,
+    p_store_code: params.storeCode ?? null,
+    p_role: params.role ?? null,
+  });
+
+  if (error) {
+    throw error;
+  }
+  const row = Array.isArray(data) ? (data[0] as StoreMemberRow | undefined) : (data as StoreMemberRow | null);
+  if (!row || !row.user_id) {
+    throw new Error('Güncellenen üye kaydı sunucudan alınamadı.');
+  }
+  return rowToStoreMember(row);
+}
+
 export async function signOutCloudSession(config: CloudConfig): Promise<void> {
   const client = getSupabaseClient(config);
-  await client.auth.signOut();
+  await client.auth.signOut({ scope: 'local' });
 }
 
 export function subscribeToAuthChanges(
@@ -1335,12 +1716,16 @@ export function subscribeToAuthChanges(
     if (session?.access_token) {
       void client.realtime.setAuth(session.access_token);
     }
+    const fullName = session?.user
+      ? extractUserFullName(session.user.user_metadata as Record<string, unknown> | undefined)
+      : undefined;
     onChange(
       event,
       session?.user
         ? {
             id: session.user.id,
             email: session.user.email ?? '',
+            ...(fullName ? { fullName } : {}),
           }
         : null
     );

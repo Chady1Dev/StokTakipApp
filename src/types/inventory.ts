@@ -125,3 +125,22 @@ export interface MonthlyTargetConfig {
   updatedAt: string;
   updatedBy: string;
 }
+
+export type MemberRole = 'super_admin' | 'member';
+
+export type MemberStatus = 'pending' | 'approved' | 'rejected' | 'disabled';
+
+export interface StoreMemberProfile {
+  userId: string;
+  email: string;
+  fullName?: string;
+  staffName?: string;
+  storeCode: string;
+  role: MemberRole;
+  status: MemberStatus;
+  authProvider: string;
+  createdAt: string;
+  updatedAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+}
