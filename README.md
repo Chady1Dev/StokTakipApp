@@ -41,4 +41,30 @@ npm run typecheck  # TypeScript kontrolü
 npm run build      # Production build
 ```
 
-Bulut senkronizasyonu için `.env.local` içine `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (isteğe bağlı `VITE_STORE_CODE`) eklenmesi ve [`supabase/schema.sql`](supabase/schema.sql) şemasının Supabase üzerinde çalıştırılması yeterlidir.
+Bulut senkronizasyonu için:
+
+1. `.env.example` dosyasını `.env.local` olarak kopyalayıp `VITE_SUPABASE_URL` ve `VITE_SUPABASE_ANON_KEY` (isteğe bağlı `VITE_STORE_CODE`) değerlerini girin. (`service_role` / `sb_secret_` anahtarları asla istemci tarafında kullanılmaz ve `.env.local` repoya dahil edilmez.)
+2. Yeni bir Supabase projesinde [`supabase/schema.sql`](supabase/schema.sql) dosyasını **Supabase Dashboard → SQL Editor** üzerinden çalıştırın.
+3. Uygulamadan kendi hesabınızla (Google veya E-posta) kayıt olun. Yeni kayıtlar güvenlik gereği varsayılan olarak **`pending` (onay bekliyor)** durumunda oluşur ve onaylanana kadar hiçbir veriyi okuyamaz veya değiştiremez.
+4. İlk Süper Admin yetkisini tanımlamak için Supabase SQL Editor'da kendi e-postanızla tek seferlik şu komutu çalıştırın:
+
+```sql
+update public.store_members
+   set role = 'super_admin',
+       status = 'approved',
+       staff_name = 'Yönetici',
+       approved_at = now(),
+       updated_at = now()
+ where lower(email) = lower('admin@example.com');
+```
+
+Sonrasında yeni ekip başvurularını uygulama içindeki **Ayarlar → Ekip & Başvurular** panelinden onaylayabilir, reddedebilir veya pasife alabilirsiniz.
+
+---
+
+## Güvenlik Mimarisi
+
+- **Veritabanı Düzeyinde Erişim Kontrolü (RLS):** `public` ve `anon` rollerinin tüm tablo, görünüm ve RPC fonksiyonlarına erişimi kapalıdır. `stock_variants`, `stock_movements` ve `monthly_targets` tabloları yalnızca `public.store_members` tablosunda `status = 'approved'` olarak onaylanmış ve ilgili `store_code` mağazasına atanmış kullanıcılara açılır.
+- **Fail-Closed Üyelik & Yetki Ayrımı:** `store_members` tablosunda doğrudan istemci yazma yetkisi yoktur; tüm güncellemeler `SECURITY DEFINER` RPC'ler (`ensure_my_member_profile`, `admin_update_store_member`) üzerinden sıkı yetki kontrolüyle yapılır.
+- **Append-Only Denetim Kaydı:** `stock_movements` tablosu yalnızca `SELECT` ve `INSERT` iznine sahiptir; geçmiş stok hareketleri güncellenemez veya silinemez.
+- **Atomik Stok Güncelleme & SSRF Koruması:** `adjust_variant_stock` RPC fonksiyonu `SECURITY INVOKER` olarak çalışarak RLS'yi zorunlu kılar ve `FOR UPDATE` satır kilidiyle yarış durumlarını engeller; `/api/teknosa-price` uç noktası sıkı HTTPS/alan adı doğrulaması uygular.

@@ -1,35 +1,34 @@
 -- ============================================================================
 -- StokApp — 012 Üyelik & RLS Güvenlik Sertleştirme
 -- ============================================================================
+-- Amaç:
+--   1. `is_super_admin()` yalnızca `public.store_members` tablosundaki onaylı
+--      `super_admin` rolüne dayanır (sabit e-posta veya doğrulanmamış e-posta
+--      yükseltmesi tamamen kapalıdır).
+--   2. `is_approved_store_member()` boş `store_code` değerlerinde `false` döner.
+--   3. Trigger fonksiyonları (`handle_new_auth_user`, `sync_auth_user_email`)
+--      `public`/`anon`/`authenticated` erişimine kapatılır.
+--   4. `adjust_variant_stock` `SECURITY INVOKER` garantisi ve `approved_by`
+--      indeksi uygulanır.
+-- Idempotent (güvenle tekrar çalıştırılabilir).
+-- ============================================================================
 
--- 1. is_super_admin(): doğrulanmamış e-posta yükseltmesini engelle
+-- 1. is_super_admin(): yalnızca onaylı store_members.role = 'super_admin' kaydını kabul et
 create or replace function public.is_super_admin()
 returns boolean
 language sql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
   select
-    auth.uid() is not null
-    and (
-      exists (
-        select 1
-          from auth.users u
-         where u.id = auth.uid()
-           and lower(coalesce(u.email, '')) = 'admin@example.com'
-           and (
-             u.email_confirmed_at is not null
-             or coalesce(u.raw_app_meta_data ->> 'provider', '') = 'google'
-           )
-      )
-      or exists (
-        select 1
-          from public.store_members sm
-         where sm.user_id = auth.uid()
-           and sm.role = 'super_admin'
-           and sm.status = 'approved'
-      )
+    (select auth.uid()) is not null
+    and exists (
+      select 1
+        from public.store_members sm
+       where sm.user_id = (select auth.uid())
+         and sm.role = 'super_admin'
+         and sm.status = 'approved'
     );
 $$;
 
@@ -39,17 +38,17 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
   select
-    auth.uid() is not null
+    (select auth.uid()) is not null
     and nullif(trim(p_store_code), '') is not null
     and (
       public.is_super_admin()
       or exists (
         select 1
           from public.store_members sm
-         where sm.user_id = auth.uid()
+         where sm.user_id = (select auth.uid())
            and sm.status = 'approved'
            and sm.store_code = trim(p_store_code)
       )
@@ -62,26 +61,20 @@ grant execute on function public.is_super_admin() to authenticated, service_role
 revoke all on function public.is_approved_store_member(text) from public, anon;
 grant execute on function public.is_approved_store_member(text) to authenticated, service_role;
 
--- 3. Yeni kayıt trigger'ı: doğrulanmamış e-posta & yeni @teknosa.app otomatik onayını kapat
+-- 3. Yeni kayıt trigger'ı: tüm yeni hesaplar otomatik onay olmadan `pending` başlar
 create or replace function public.handle_new_auth_user()
 returns trigger
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   v_email text;
   v_provider text;
   v_full_name text;
-  v_verified boolean;
-  v_role text := 'member';
-  v_status text := 'pending';
-  v_staff_name text := null;
-  v_approved_at timestamptz := null;
 begin
   v_email := lower(coalesce(new.email, ''));
   v_provider := coalesce(nullif(trim(new.raw_app_meta_data ->> 'provider'), ''), 'email');
-  v_verified := new.email_confirmed_at is not null or v_provider = 'google';
   v_full_name := nullif(
     left(
       trim(
@@ -95,13 +88,6 @@ begin
     ),
     ''
   );
-
-  if v_email = 'admin@example.com' and v_verified then
-    v_role := 'super_admin';
-    v_status := 'approved';
-    v_staff_name := coalesce(v_full_name, 'Çağdaş');
-    v_approved_at := now();
-  end if;
 
   insert into public.store_members (
     user_id,
@@ -118,12 +104,12 @@ begin
     new.id,
     v_email,
     v_full_name,
-    v_staff_name,
+    null,
     'TEKNOSA-SAMSUNG-01',
-    v_role,
-    v_status,
+    'member',
+    'pending',
     v_provider,
-    v_approved_at
+    null
   )
   on conflict (user_id) do nothing;
 
@@ -131,7 +117,9 @@ begin
 end;
 $$;
 
--- 4. ensure_my_member_profile(): verified super admin & ad uzunluğu sınırı
+revoke all on function public.handle_new_auth_user() from public, anon, authenticated;
+
+-- 4. ensure_my_member_profile(): fail-closed profil oluşturma & ad uzunluğu sınırı
 create or replace function public.ensure_my_member_profile(
   p_full_name text default null,
   p_store_code text default 'TEKNOSA-SAMSUNG-01'
@@ -139,7 +127,7 @@ create or replace function public.ensure_my_member_profile(
 returns public.store_members
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   v_uid uuid := auth.uid();
@@ -147,13 +135,8 @@ declare
   v_email text;
   v_provider text;
   v_meta_name text;
-  v_verified boolean := false;
   v_effective_name text;
   v_clean_store text := left(coalesce(nullif(trim(p_store_code), ''), 'TEKNOSA-SAMSUNG-01'), 64);
-  v_role text := 'member';
-  v_status text := 'pending';
-  v_staff_name text := null;
-  v_approved_at timestamptz := null;
 begin
   if v_uid is null then
     raise exception 'Oturum bulunamadı.';
@@ -162,7 +145,6 @@ begin
   select
     lower(coalesce(u.email, '')),
     coalesce(nullif(trim(u.raw_app_meta_data ->> 'provider'), ''), 'email'),
-    (u.email_confirmed_at is not null or coalesce(u.raw_app_meta_data ->> 'provider', '') = 'google'),
     nullif(
       left(
         trim(
@@ -176,7 +158,7 @@ begin
       ),
       ''
     )
-    into v_email, v_provider, v_verified, v_meta_name
+    into v_email, v_provider, v_meta_name
     from auth.users u
    where u.id = v_uid;
 
@@ -188,21 +170,7 @@ begin
    where user_id = v_uid;
 
   if found then
-    -- Sadece doğrulanmış admin@example.com pending ise super_admin'e yükseltilir; diğer satırlar asla yükseltilmez.
-    if v_email = 'admin@example.com'
-       and v_verified
-       and v_row.status = 'pending' then
-      update public.store_members
-         set role = 'super_admin',
-             status = 'approved',
-             staff_name = coalesce(nullif(trim(v_row.staff_name), ''), v_effective_name, 'Çağdaş'),
-             approved_at = coalesce(v_row.approved_at, now()),
-             updated_at = now()
-       where user_id = v_uid
-       returning * into v_row;
-      return v_row;
-    end if;
-
+    -- Mevcut satırın role veya status alanı ASLA istemci çağrısıyla yükseltilmez.
     if (v_row.full_name is null or trim(v_row.full_name) = '')
        and v_effective_name is not null then
       update public.store_members
@@ -212,13 +180,6 @@ begin
        returning * into v_row;
     end if;
     return v_row;
-  end if;
-
-  if v_email = 'admin@example.com' and v_verified then
-    v_role := 'super_admin';
-    v_status := 'approved';
-    v_staff_name := coalesce(v_effective_name, 'Çağdaş');
-    v_approved_at := now();
   end if;
 
   insert into public.store_members (
@@ -236,12 +197,12 @@ begin
     v_uid,
     coalesce(v_email, ''),
     v_effective_name,
-    v_staff_name,
+    null,
     v_clean_store,
-    v_role,
-    v_status,
+    'member',
+    'pending',
     coalesce(v_provider, 'email'),
-    v_approved_at
+    null
   )
   on conflict (user_id) do nothing;
 
@@ -265,7 +226,7 @@ create or replace function public.admin_update_store_member(
 returns public.store_members
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   v_actor uuid := auth.uid();
@@ -349,7 +310,7 @@ create or replace function public.sync_auth_user_email()
 returns trigger
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 begin
   if new.email is distinct from old.email then
@@ -361,6 +322,8 @@ begin
   return new;
 end;
 $$;
+
+revoke all on function public.sync_auth_user_email() from public, anon, authenticated;
 
 drop trigger if exists on_auth_user_email_updated on auth.users;
 create trigger on_auth_user_email_updated

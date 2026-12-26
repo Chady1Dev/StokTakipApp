@@ -12,6 +12,8 @@
 --      `authenticated` için salt-okunur (`SELECT`) yapar.
 --   3. Kullanılmayan eski barkod indeksini kaldırır ve `stock_movements.variant_id`
 --      foreign key kapsayıcı indeksini ekler.
+-- Not: Mağaza bazlı onaylı üyelik (`store_members`) RLS politikaları
+--      011_store_members_auth.sql ve 012_store_members_hardening.sql ile uygulanır.
 -- Idempotent (güvenle tekrar çalıştırılabilir).
 -- ============================================================================
 

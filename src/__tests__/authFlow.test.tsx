@@ -4,6 +4,7 @@ import { LoginScreen } from '../components/auth/LoginScreen';
 import { PendingApprovalScreen } from '../components/auth/PendingApprovalScreen';
 import { ResetPasswordScreen } from '../components/auth/ResetPasswordScreen';
 import { TeamApprovalSection } from '../components/settings/TeamApprovalSection';
+import * as syncService from '../services/syncService';
 import type { StoreMemberProfile } from '../types/inventory';
 
 describe('Auth & Super Admin approval UI', () => {
@@ -39,7 +40,7 @@ describe('Auth & Super Admin approval UI', () => {
     // Kayıt Ol sekmesine geç
     fireEvent.click(screen.getByRole('tab', { name: 'Kayıt Ol' }));
     fireEvent.change(screen.getByLabelText('Ad Soyad'), {
-      target: { value: 'Sefa Yılmaz' },
+      target: { value: 'Örnek Danışman' },
     });
     fireEvent.change(screen.getByLabelText('E-posta Adresi'), {
       target: { value: 'eski.danisman@teknosa.app' },
@@ -65,7 +66,7 @@ describe('Auth & Super Admin approval UI', () => {
 
     await waitFor(() => {
       expect(onSignUp).toHaveBeenCalledWith(
-        'Sefa Yılmaz',
+        'Örnek Danışman',
         'danisman@example.com',
         'Guclu123!'
       );
@@ -159,8 +160,8 @@ describe('Auth & Super Admin approval UI', () => {
       {
         userId: 'admin-1',
         email: 'admin@example.com',
-        fullName: 'Çağdaş',
-        staffName: 'Çağdaş',
+        fullName: 'Yönetici',
+        staffName: 'Yönetici',
         storeCode: 'TEKNOSA-SAMSUNG-01',
         role: 'super_admin',
         status: 'approved',
@@ -169,9 +170,9 @@ describe('Auth & Super Admin approval UI', () => {
         updatedAt: '2026-12-21T01:00:00Z',
       },
       {
-        userId: 'legacy-sefa',
-        email: 'danisman1@example.com',
-        staffName: 'Sefa',
+        userId: 'legacy-member',
+        email: 'eski.uye@teknosa.app',
+        staffName: 'Danışman 1',
         storeCode: 'TEKNOSA-SAMSUNG-01',
         role: 'member',
         status: 'approved',
@@ -182,7 +183,7 @@ describe('Auth & Super Admin approval UI', () => {
       {
         userId: 'pending-1',
         email: 'yeni.uye@example.com',
-        fullName: 'Sefa Y',
+        fullName: 'Yeni Üye',
         storeCode: 'TEKNOSA-SAMSUNG-01',
         role: 'member',
         status: 'pending',
@@ -209,7 +210,7 @@ describe('Auth & Super Admin approval UI', () => {
     expect(screen.getByText('Süper Admin')).toBeInTheDocument();
     expect(screen.getByText('Sen')).toBeInTheDocument();
 
-    // Kendi hesabında "Pasife Al" butonu bulunmamalı (yalnızca legacy-sefa için 1 tane)
+    // Kendi hesabında "Pasife Al" butonu bulunmamalı (yalnızca legacy-member için 1 tane)
     expect(screen.getAllByRole('button', { name: 'Pasife Al' })).toHaveLength(1);
 
     // Bekleyen başvuruyu "Sefa" hızlı seçimiyle onayla
@@ -226,5 +227,13 @@ describe('Auth & Super Admin approval UI', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'yeni.uye@example.com onaylandı (Sefa).'
     );
+  });
+
+  it('does not hardcode personal admin emails and keeps short-name login normalization working', () => {
+    expect('SUPER_ADMIN_EMAIL' in syncService).toBe(false);
+    expect(syncService.normalizeLoginEmail('danisman')).toBe('danisman@teknosa.app');
+    expect(syncService.normalizeLoginEmail('user@example.com')).toBe('user@example.com');
+    expect(syncService.resolveStaffNameFromEmail('sefa@example.com', ['Sefa', 'Gül'])).toBe('Sefa');
+    expect(syncService.resolveStaffNameFromEmail('gul@example.com', ['Sefa', 'Gül'])).toBe('Gül');
   });
 });

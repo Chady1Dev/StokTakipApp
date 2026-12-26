@@ -20,8 +20,6 @@ import {
 import { normalizeTurkish } from '../utils/colors';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 
-export const SUPER_ADMIN_EMAIL = 'admin@example.com';
-
 export interface CloudAuthUser {
   id: string;
   email: string;
@@ -1258,12 +1256,6 @@ export function resolveStaffNameFromEmail(email: string, staffList?: string[]): 
   if (!normLocal) {
     return 'Danışman';
   }
-  if (normLocal === 'sefa') {
-    return 'Sefa';
-  }
-  if (normLocal === 'gul') {
-    return 'Gül';
-  }
   if (Array.isArray(staffList)) {
     const matched = staffList.find((name) => normalizeTurkish(name) === normLocal);
     if (matched) {
@@ -1359,27 +1351,18 @@ function buildFallbackMemberProfile(
   storeCode: string
 ): StoreMemberProfile {
   const email = user.email.trim().toLowerCase();
-  const isLegacyOrAdmin =
-    email === SUPER_ADMIN_EMAIL || email.endsWith('@teknosa.app');
   const nowIso = new Date().toISOString();
   return {
     userId: user.id,
     email,
     ...(user.fullName ? { fullName: user.fullName } : {}),
-    staffName:
-      email === SUPER_ADMIN_EMAIL
-        ? user.fullName || 'Çağdaş'
-        : isLegacyOrAdmin
-          ? resolveStaffNameFromEmail(email)
-          : undefined,
     storeCode: storeCode || DEFAULT_STORE_CODE,
-    role: email === SUPER_ADMIN_EMAIL ? 'super_admin' : 'member',
-    // Bilinmeyen e-postalar için fail-closed (pending) davranışı
-    status: isLegacyOrAdmin ? 'approved' : 'pending',
+    role: 'member',
+    // Fail-closed: üyelik şeması yanıt vermedikçe istemci tarafında yetki yükseltilmez
+    status: 'pending',
     authProvider: 'email',
     createdAt: nowIso,
     updatedAt: nowIso,
-    ...(isLegacyOrAdmin ? { approvedAt: nowIso } : {}),
   };
 }
 

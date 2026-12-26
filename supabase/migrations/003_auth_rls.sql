@@ -4,6 +4,8 @@
 -- ÖNEMLİ: Bu migrasyonu Supabase Dashboard -> SQL Editor üzerinde, kullanıcılar
 -- (ör. danisman1@example.com ve danisman2@example.com) Supabase Authentication'da
 -- oluşturulduktan ve giriş akışı doğrulandıktan sonra çalıştırın.
+-- NOT: Onaylı üyelik ve mağaza bazlı RLS kuralları 011_store_members_auth.sql,
+-- 012_store_members_hardening.sql ve güncel supabase/schema.sql içinde yer alır.
 -- Idempotent (tekrar çalıştırılabilir) olarak yazılmıştır.
 -- ============================================================================
 

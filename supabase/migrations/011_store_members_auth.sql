@@ -2,14 +2,15 @@
 -- StokApp — 011 Üyelik, Süper Admin Onay Sistemi ve Mağaza Bazlı RLS
 -- ============================================================================
 -- Amaç:
---   1. Mevcut canlı hesapları (danisman1@example.com, danisman2@example.com) ve tüm
---      hareket geçmişini hiç bozmadan `public.store_members` tablosunu kurar.
---   2. admin@example.com hesabını otomatik olarak `super_admin` + `approved`
---      yetkisiyle tanımlar; yeni kayıt olan diğer hesaplar `pending` başlar.
+--   1. Mevcut hareket geçmişini hiç bozmadan `public.store_members` tablosunu kurar.
+--   2. Yeni kayıt olan tüm hesaplar güvenlik gereği `role = 'member'` ve
+--      `status = 'pending'` durumunda başlar (fail-closed; sabit e-posta içermez).
 --   3. RLS özyinelemesini (42P17) önlemek için `SECURITY DEFINER` yardımcı
 --      fonksiyonları ve güvenli RPC'leri ekler.
 --   4. Mevcut `auth.users` kayıtlarını backfill ETTİKTEN sonra stok/hareket/
 --      hedef tablolarındaki RLS politikalarını onaylı üye kontrolüne geçirir.
+-- Not: İlk Süper Admin ve mevcut ekip onayları Supabase Dashboard -> SQL Editor
+--      üzerinden `public.store_members` güncellenerek verilir (dosya sonuna bakın).
 -- Idempotent (güvenle tekrar çalıştırılabilir).
 -- ============================================================================
 
@@ -43,19 +44,16 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
   select
-    auth.uid() is not null
-    and (
-      lower(coalesce(auth.jwt() ->> 'email', '')) = 'admin@example.com'
-      or exists (
-        select 1
-          from public.store_members sm
-         where sm.user_id = auth.uid()
-           and sm.role = 'super_admin'
-           and sm.status = 'approved'
-      )
+    (select auth.uid()) is not null
+    and exists (
+      select 1
+        from public.store_members sm
+       where sm.user_id = (select auth.uid())
+         and sm.role = 'super_admin'
+         and sm.status = 'approved'
     );
 $$;
 
@@ -64,18 +62,19 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
   select
-    auth.uid() is not null
+    (select auth.uid()) is not null
+    and nullif(trim(p_store_code), '') is not null
     and (
       public.is_super_admin()
       or exists (
         select 1
           from public.store_members sm
-         where sm.user_id = auth.uid()
+         where sm.user_id = (select auth.uid())
            and sm.status = 'approved'
-           and sm.store_code = coalesce(nullif(trim(p_store_code), ''), 'TEKNOSA-SAMSUNG-01')
+           and sm.store_code = trim(p_store_code)
       )
     );
 $$;
@@ -86,51 +85,33 @@ grant execute on function public.is_super_admin() to authenticated, service_role
 revoke all on function public.is_approved_store_member(text) from public, anon;
 grant execute on function public.is_approved_store_member(text) to authenticated, service_role;
 
--- 3. Yeni auth.users kaydı trigger fonksiyonu
+-- 3. Yeni auth.users kaydı trigger fonksiyonu (daima pending olarak başlatır)
 create or replace function public.handle_new_auth_user()
 returns trigger
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   v_email text;
   v_provider text;
   v_full_name text;
-  v_role text := 'member';
-  v_status text := 'pending';
-  v_staff_name text := null;
-  v_approved_at timestamptz := null;
 begin
   v_email := lower(coalesce(new.email, ''));
   v_provider := coalesce(nullif(trim(new.raw_app_meta_data ->> 'provider'), ''), 'email');
   v_full_name := nullif(
-    trim(
-      coalesce(
-        new.raw_user_meta_data ->> 'full_name',
-        new.raw_user_meta_data ->> 'name',
-        ''
-      )
+    left(
+      trim(
+        coalesce(
+          new.raw_user_meta_data ->> 'full_name',
+          new.raw_user_meta_data ->> 'name',
+          ''
+        )
+      ),
+      80
     ),
     ''
   );
-
-  if v_email = 'admin@example.com' then
-    v_role := 'super_admin';
-    v_status := 'approved';
-    v_staff_name := coalesce(v_full_name, 'Çağdaş');
-    v_approved_at := now();
-  elsif v_email = 'danisman1@example.com' then
-    v_role := 'member';
-    v_status := 'approved';
-    v_staff_name := 'Sefa';
-    v_approved_at := now();
-  elsif v_email = 'danisman2@example.com' then
-    v_role := 'member';
-    v_status := 'approved';
-    v_staff_name := 'Gül';
-    v_approved_at := now();
-  end if;
 
   insert into public.store_members (
     user_id,
@@ -147,12 +128,12 @@ begin
     new.id,
     v_email,
     v_full_name,
-    v_staff_name,
+    null,
     'TEKNOSA-SAMSUNG-01',
-    v_role,
-    v_status,
+    'member',
+    'pending',
     v_provider,
-    v_approved_at
+    null
   )
   on conflict (user_id) do nothing;
 
@@ -160,12 +141,14 @@ begin
 end;
 $$;
 
+revoke all on function public.handle_new_auth_user() from public, anon, authenticated;
+
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_auth_user();
 
--- 4. Mevcut auth.users kayıtlarını backfill et (RLS sıkılaştırmadan ÖNCE!)
+-- 4. Mevcut auth.users kayıtlarını fail-closed (pending) olarak backfill et
 insert into public.store_members (
   user_id,
   email,
@@ -181,46 +164,24 @@ select
   u.id,
   lower(coalesce(u.email, '')),
   nullif(
-    trim(
-      coalesce(
-        u.raw_user_meta_data ->> 'full_name',
-        u.raw_user_meta_data ->> 'name',
-        ''
-      )
+    left(
+      trim(
+        coalesce(
+          u.raw_user_meta_data ->> 'full_name',
+          u.raw_user_meta_data ->> 'name',
+          ''
+        )
+      ),
+      80
     ),
     ''
   ),
-  case lower(coalesce(u.email, ''))
-    when 'admin@example.com' then coalesce(
-      nullif(trim(coalesce(u.raw_user_meta_data ->> 'full_name', u.raw_user_meta_data ->> 'name', '')), ''),
-      'Çağdaş'
-    )
-    when 'danisman1@example.com' then 'Sefa'
-    when 'danisman2@example.com' then 'Gül'
-    else null
-  end,
+  null,
   'TEKNOSA-SAMSUNG-01',
-  case
-    when lower(coalesce(u.email, '')) = 'admin@example.com' then 'super_admin'
-    else 'member'
-  end,
-  case
-    when lower(coalesce(u.email, '')) in (
-      'admin@example.com',
-      'danisman1@example.com',
-      'danisman2@example.com'
-    ) then 'approved'
-    else 'pending'
-  end,
+  'member',
+  'pending',
   coalesce(nullif(trim(u.raw_app_meta_data ->> 'provider'), ''), 'email'),
-  case
-    when lower(coalesce(u.email, '')) in (
-      'admin@example.com',
-      'danisman1@example.com',
-      'danisman2@example.com'
-    ) then now()
-    else null
-  end
+  null
 from auth.users u
 on conflict (user_id) do nothing;
 
@@ -232,7 +193,7 @@ create or replace function public.ensure_my_member_profile(
 returns public.store_members
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   v_uid uuid := auth.uid();
@@ -241,15 +202,33 @@ declare
   v_provider text;
   v_meta_name text;
   v_effective_name text;
-  v_clean_store text := coalesce(nullif(trim(p_store_code), ''), 'TEKNOSA-SAMSUNG-01');
-  v_role text := 'member';
-  v_status text := 'pending';
-  v_staff_name text := null;
-  v_approved_at timestamptz := null;
+  v_clean_store text := left(coalesce(nullif(trim(p_store_code), ''), 'TEKNOSA-SAMSUNG-01'), 64);
 begin
   if v_uid is null then
     raise exception 'Oturum bulunamadı.';
   end if;
+
+  select
+    lower(coalesce(u.email, '')),
+    coalesce(nullif(trim(u.raw_app_meta_data ->> 'provider'), ''), 'email'),
+    nullif(
+      left(
+        trim(
+          coalesce(
+            u.raw_user_meta_data ->> 'full_name',
+            u.raw_user_meta_data ->> 'name',
+            ''
+          )
+        ),
+        80
+      ),
+      ''
+    )
+    into v_email, v_provider, v_meta_name
+    from auth.users u
+   where u.id = v_uid;
+
+  v_effective_name := coalesce(nullif(left(trim(coalesce(p_full_name, '')), 80), ''), v_meta_name);
 
   select *
     into v_row
@@ -259,51 +238,14 @@ begin
   if found then
     -- Mevcut satırın role veya status alanı ASLA istemci çağrısıyla yükseltilmez.
     if (v_row.full_name is null or trim(v_row.full_name) = '')
-       and p_full_name is not null
-       and trim(p_full_name) <> '' then
+       and v_effective_name is not null then
       update public.store_members
-         set full_name = trim(p_full_name),
+         set full_name = v_effective_name,
              updated_at = now()
        where user_id = v_uid
        returning * into v_row;
     end if;
     return v_row;
-  end if;
-
-  select
-    lower(coalesce(u.email, '')),
-    coalesce(nullif(trim(u.raw_app_meta_data ->> 'provider'), ''), 'email'),
-    nullif(
-      trim(
-        coalesce(
-          u.raw_user_meta_data ->> 'full_name',
-          u.raw_user_meta_data ->> 'name',
-          ''
-        )
-      ),
-      ''
-    )
-    into v_email, v_provider, v_meta_name
-    from auth.users u
-   where u.id = v_uid;
-
-  v_effective_name := coalesce(nullif(trim(p_full_name), ''), v_meta_name);
-
-  if v_email = 'admin@example.com' then
-    v_role := 'super_admin';
-    v_status := 'approved';
-    v_staff_name := coalesce(v_effective_name, 'Çağdaş');
-    v_approved_at := now();
-  elsif v_email = 'danisman1@example.com' then
-    v_role := 'member';
-    v_status := 'approved';
-    v_staff_name := 'Sefa';
-    v_approved_at := now();
-  elsif v_email = 'danisman2@example.com' then
-    v_role := 'member';
-    v_status := 'approved';
-    v_staff_name := 'Gül';
-    v_approved_at := now();
   end if;
 
   insert into public.store_members (
@@ -321,12 +263,12 @@ begin
     v_uid,
     coalesce(v_email, ''),
     v_effective_name,
-    v_staff_name,
+    null,
     v_clean_store,
-    v_role,
-    v_status,
+    'member',
+    'pending',
     coalesce(v_provider, 'email'),
-    v_approved_at
+    null
   )
   on conflict (user_id) do nothing;
 
@@ -349,7 +291,7 @@ create or replace function public.admin_update_store_member(
 returns public.store_members
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   v_actor uuid := auth.uid();
@@ -391,12 +333,12 @@ begin
   end if;
 
   v_next_staff := case
-    when p_staff_name is not null then nullif(trim(p_staff_name), '')
+    when p_staff_name is not null then nullif(left(trim(p_staff_name), 80), '')
     else v_target.staff_name
   end;
 
   v_next_store := case
-    when p_store_code is not null and trim(p_store_code) <> '' then trim(p_store_code)
+    when p_store_code is not null and trim(p_store_code) <> '' then left(trim(p_store_code), 64)
     else v_target.store_code
   end;
 
@@ -440,7 +382,7 @@ grant all on public.store_members to service_role;
 create policy "store_members_select"
   on public.store_members for select
   to authenticated
-  using (user_id = auth.uid() or public.is_super_admin());
+  using (user_id = (select auth.uid()) or (select public.is_super_admin()));
 
 -- 7. Veri tablolarında RLS politikalarını onaylı üye kontrolüne geçir
 drop policy if exists "store_variants_select" on public.stock_variants;
@@ -513,3 +455,12 @@ exception
   when undefined_object then null;
 end;
 $$;
+
+-- İlk Süper Admin yetkilendirmesi (SQL Editor'da proje sahibi tarafından 1 kez çalıştırılır):
+-- update public.store_members
+--    set role = 'super_admin',
+--        status = 'approved',
+--        staff_name = 'Yönetici',
+--        approved_at = now(),
+--        updated_at = now()
+--  where lower(email) = lower('admin@example.com');

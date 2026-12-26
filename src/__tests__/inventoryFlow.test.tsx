@@ -641,7 +641,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
     expect(onSignIn).not.toHaveBeenCalled();
 
     // Hatalı anahtar uyarısı gösterilir
-    fireEvent.change(emailInput, { target: { value: 'danisman1@example.com' } });
+    fireEvent.change(emailInput, { target: { value: 'danisman@example.com' } });
     fireEvent.change(passwordInput, { target: { value: 'yanlis-sifre' } });
     fireEvent.click(submitBtn);
 
@@ -654,7 +654,7 @@ describe('Inventory & Sales Reporting integration flows', () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(onSignIn).toHaveBeenNthCalledWith(2, 'danisman1@example.com', ' dogru-anahtar ');
+      expect(onSignIn).toHaveBeenNthCalledWith(2, 'danisman@example.com', ' dogru-anahtar ');
     });
   });
 
