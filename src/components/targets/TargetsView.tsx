@@ -42,6 +42,7 @@ import {
 } from '../../utils/commissionEngine';
 import { formatTryPrice } from '../../utils/priceUtils';
 import { sanitizeNonNegativeInt } from '../../utils/validation';
+import { TargetPaceCard } from './TargetPaceCard';
 
 type RateDraftMap = Record<ActiveCommissionSegment, Record<CommissionTierKey, string>>;
 type TierDraftMap = Record<ActiveCommissionCategory, Record<CommissionTierKey, string>>;
@@ -891,6 +892,9 @@ export function TargetsView() {
           )}
         </div>
       </section>
+
+      {/* Ay sonuna kalan güne göre günlük satış temposu */}
+      <TargetPaceCard monthKey={monthKey} flagship={report.flagship} mass={report.mass} />
 
       {/* FLAGSHIP & MASS Kategori Kartları */}
       <CategoryTargetCard

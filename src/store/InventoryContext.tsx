@@ -501,6 +501,11 @@ function loadCachedAuthUser(): CloudAuthUser | null {
   return null;
 }
 
+/** Kuyruk JSON olarak saklanır; undefined alanlar kaybolmasın diye null yazılır. */
+function toQueuedPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v === undefined ? null : v]));
+}
+
 const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
 
 function loadInitialMonthlyTargets(): Record<string, MonthlyTargetConfig> {
@@ -765,6 +770,18 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             if (initMovement) {
               await insertInitMovementCloud(cfg, { ...initMovement, variantId: saved.id });
             }
+          } else if (op.kind === 'update_fields') {
+            // Yalnızca değişen alanlar gider; stok adedi yazılmaz.
+            const saved = await updateVariantFieldsCloud(
+              cfg,
+              op.payload.id as string,
+              op.payload.patch as Partial<StockVariant>
+            );
+            setVariants((prev) => {
+              const next = prev.map((v) => (v.id === saved.id ? saved : v));
+              writeStorageJson(STORAGE_KEYS.variants, next);
+              return next;
+            });
           } else if (op.kind === 'delete') {
             const id = op.payload.id as string;
             await deleteVariantCloud(cfg, id);
@@ -1566,9 +1583,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             if (isRetryableSyncError(err)) {
               enqueueOp({
                 id: generateUuid(),
-                kind: 'upsert',
+                kind: 'update_fields',
                 createdAt: nowIso,
-                payload: { variant: updatedVariant },
+                payload: {
+                  id: updatedVariant.id,
+                  patch: toQueuedPatch({
+                    barcodes: updatedVariant.barcodes,
+                    updatedAt: updatedVariant.updatedAt,
+                    updatedBy: updatedVariant.updatedBy,
+                  }),
+                },
               });
             }
           }
@@ -1619,9 +1643,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           if (isRetryableSyncError(err)) {
             enqueueOp({
               id: generateUuid(),
-              kind: 'upsert',
+              kind: 'update_fields',
               createdAt: nowIso,
-              payload: { variant: variantToSync },
+              payload: {
+                id: variantToSync.id,
+                patch: toQueuedPatch({
+                  barcodes: variantToSync.barcodes,
+                  updatedAt: variantToSync.updatedAt,
+                  updatedBy: variantToSync.updatedBy,
+                }),
+              },
             });
           }
         }
@@ -1915,26 +1946,27 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
+        const fieldPatch = {
+          series: updated.series,
+          model: updated.model,
+          storage: updated.storage,
+          colorName: updated.colorName,
+          colorHex: updated.colorHex,
+          skuCode: updated.skuCode,
+          minStock: updated.minStock,
+          barcodes: updated.barcodes,
+          ...(hasPricePatch
+            ? {
+                teknosaPrice: updated.teknosaPrice ?? undefined,
+                priceUpdatedAt: updated.priceUpdatedAt ?? undefined,
+              }
+            : {}),
+          ...(hasUrlPatch ? { teknosaUrl: updated.teknosaUrl ?? undefined } : {}),
+          updatedAt: updated.updatedAt,
+          updatedBy: updated.updatedBy,
+        };
         try {
-          const savedFields = await updateVariantFieldsCloud(cfg, id, {
-            series: updated.series,
-            model: updated.model,
-            storage: updated.storage,
-            colorName: updated.colorName,
-            colorHex: updated.colorHex,
-            skuCode: updated.skuCode,
-            minStock: updated.minStock,
-            barcodes: updated.barcodes,
-            ...(hasPricePatch
-              ? {
-                  teknosaPrice: updated.teknosaPrice ?? undefined,
-                  priceUpdatedAt: updated.priceUpdatedAt ?? undefined,
-                }
-              : {}),
-            ...(hasUrlPatch ? { teknosaUrl: updated.teknosaUrl ?? undefined } : {}),
-            updatedAt: updated.updatedAt,
-            updatedBy: updated.updatedBy,
-          });
+          const savedFields = await updateVariantFieldsCloud(cfg, id, fieldPatch);
           setVariants((prev) => {
             const next = prev.map((v) =>
               v.id === savedFields.id
@@ -1994,11 +2026,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
           enqueueOp({
             id: generateUuid(),
-            kind: 'upsert',
+            kind: 'update_fields',
             createdAt: nowIso,
-            payload: {
-              variant: qtyDelta !== 0 ? { ...updated, quantity: existing.quantity } : updated,
-            },
+            payload: { id, patch: toQueuedPatch(fieldPatch) },
           });
           if (qtyDelta !== 0) {
             enqueueOp({
@@ -2379,18 +2409,19 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         for (const { variant, updatePrice, updateUrl } of touchedList) {
+          const fieldPatch = {
+            ...(updatePrice
+              ? {
+                  teknosaPrice: variant.teknosaPrice,
+                  priceUpdatedAt: variant.priceUpdatedAt,
+                }
+              : {}),
+            ...(updateUrl ? { teknosaUrl: variant.teknosaUrl } : {}),
+            updatedAt: variant.updatedAt,
+            updatedBy: variant.updatedBy,
+          };
           try {
-            const saved = await updateVariantFieldsCloud(cfg, variant.id, {
-              ...(updatePrice
-                ? {
-                    teknosaPrice: variant.teknosaPrice,
-                    priceUpdatedAt: variant.priceUpdatedAt,
-                  }
-                : {}),
-              ...(updateUrl ? { teknosaUrl: variant.teknosaUrl } : {}),
-              updatedAt: variant.updatedAt,
-              updatedBy: variant.updatedBy,
-            });
+            const saved = await updateVariantFieldsCloud(cfg, variant.id, fieldPatch);
             setVariants((prev) => {
               const next = prev.map((v) => (v.id === saved.id ? saved : v));
               writeStorageJson(STORAGE_KEYS.variants, next);
@@ -2400,9 +2431,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             if (isRetryableSyncError(err)) {
               enqueueOp({
                 id: generateUuid(),
-                kind: 'upsert',
+                kind: 'update_fields',
                 createdAt: nowIso,
-                payload: { variant },
+                payload: { id: variant.id, patch: toQueuedPatch(fieldPatch) },
               });
             } else {
               cloudError = formatSupabaseError(err, 'Fiyatlar buluta kaydedilemedi.');

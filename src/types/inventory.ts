@@ -77,7 +77,7 @@ export interface SyncStatus {
 export interface PendingOperation {
   id: string;
   storeCode?: string;
-  kind: 'adjust' | 'upsert' | 'delete' | 'delete_ids' | 'delete_model' | 'replace_all';
+  kind: 'adjust' | 'upsert' | 'update_fields' | 'delete' | 'delete_ids' | 'delete_model' | 'replace_all';
   createdAt: string;
   payload: Record<string, unknown>;
 }
