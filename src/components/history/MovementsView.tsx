@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { StockMovement } from '../../types/inventory';
 import { useInventory } from '../../store/InventoryContext';
+import { getReversalMovementId, isTransferReversal } from '../../utils/movements';
 import { HorizontalScrollStrip } from '../common/HorizontalScrollStrip';
 
 const RETURNED_IDS_STORAGE_KEY = 'stok_returned_ids_v1';
@@ -109,8 +110,22 @@ export function MovementsView() {
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('today');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [staffFilter, setStaffFilter] = useState<string>('Tümü');
-  const [returnedIds, setReturnedIds] = useState<Record<string, boolean>>(loadReturnedIds);
+  const [localReturnedIds, setLocalReturnedIds] =
+    useState<Record<string, boolean>>(loadReturnedIds);
   const returningIdsRef = useRef<Set<string>>(new Set());
+
+  // Hangi telefonda geri alındıysa alınsın, geri alma hareketi listedeyse işlem kapanır
+  const returnedIds = useMemo(() => {
+    const marks = { ...localReturnedIds };
+    const allIds = new Set(movements.map((m) => m.id));
+    for (const m of movements) {
+      const reversalId = getReversalMovementId(m.id);
+      if (reversalId && allIds.has(reversalId)) {
+        marks[m.id] = true;
+      }
+    }
+    return marks;
+  }, [movements, localReturnedIds]);
 
   const variantExistsSet = useMemo(() => new Set(variants.map((v) => v.id)), [variants]);
 
@@ -140,6 +155,8 @@ export function MovementsView() {
         });
       } else if (m.type === 'transfer') {
         transferredToday += Math.abs(m.delta);
+      } else if (isTransferReversal(m)) {
+        transferredToday -= m.delta;
       } else if (m.type === 'return') {
         const qty = Math.abs(m.delta);
         returnedToday += qty;
@@ -164,7 +181,7 @@ export function MovementsView() {
 
     return {
       soldToday,
-      transferredToday,
+      transferredToday: Math.max(0, transferredToday),
       restockedToday,
       staffBreakdown,
     };
@@ -233,17 +250,20 @@ export function MovementsView() {
       return;
     }
     returningIdsRef.current.add(m.id);
+    const movementId = getReversalMovementId(m.id);
     try {
       const saved =
         m.type === 'transfer'
           ? await adjustStock(m.variantId, Math.abs(m.delta), 'adjust', {
               note: 'Sevk geri alındı',
+              movementId,
             })
           : await adjustStock(m.variantId, Math.abs(m.delta), 'return', {
               note: 'Müşteri iadesi / geri al',
+              movementId,
             });
       if (saved) {
-        setReturnedIds((prev) => {
+        setLocalReturnedIds((prev) => {
           const next = { ...prev, [m.id]: true };
           saveReturnedIds(next);
           return next;

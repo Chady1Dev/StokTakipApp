@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -315,7 +315,11 @@ export function TargetsView() {
     useInventory();
 
   const [monthKey, setMonthKey] = useState<string>(getCurrentMonthKey);
-  const [monthMovements, setMonthMovements] = useState<StockMovement[]>([]);
+  const [loadedMonth, setLoadedMonth] = useState<{ key: string; movements: StockMovement[] }>({
+    key: '',
+    movements: [],
+  });
+  const loadSeqRef = useRef(0);
   const [source, setSource] = useState<'cloud' | 'local'>('local');
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -425,18 +429,30 @@ export function TargetsView() {
     };
   }, [isEditingRates, tierDrafts, savedTierPercentages]);
 
+  // Başka aya ait veri hiçbir zaman seçili ayın primi gibi gösterilmez
+  const monthMovements = useMemo(
+    () => (loadedMonth.key === monthKey ? loadedMonth.movements : []),
+    [loadedMonth, monthKey]
+  );
+
   const loadMonth = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setIsLoading(true);
     setLoadError(null);
     try {
       const res = await fetchMovementsInRange(monthInfo.start, monthInfo.end);
-      setMonthMovements(res.movements);
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
+      setLoadedMonth({ key: monthKey, movements: res.movements });
       setSource(res.source);
       setLoadError(res.error ?? null);
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [fetchMovementsInRange, monthInfo.start, monthInfo.end]);
+  }, [fetchMovementsInRange, monthKey, monthInfo.start, monthInfo.end]);
 
   useEffect(() => {
     void loadMonth();
@@ -894,7 +910,9 @@ export function TargetsView() {
       </section>
 
       {/* Ay sonuna kalan güne göre günlük satış temposu */}
-      <TargetPaceCard monthKey={monthKey} flagship={report.flagship} mass={report.mass} />
+      {loadedMonth.key === monthKey && (
+        <TargetPaceCard monthKey={monthKey} flagship={report.flagship} mass={report.mass} />
+      )}
 
       {/* FLAGSHIP & MASS Kategori Kartları */}
       <CategoryTargetCard

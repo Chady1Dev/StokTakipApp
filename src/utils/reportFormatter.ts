@@ -1,6 +1,7 @@
 import type { StockMovement, StockVariant } from '../types/inventory';
 import { canonicalizeModelName, canonicalizeStorage } from '../data/samsungCatalog';
 import { normalizeTurkish } from './colors';
+import { isReportMovement, isTransferReversal } from './movements';
 import { formatTryPrice } from './priceUtils';
 import type { PeriodSalesAnalytics } from './salesReportAnalytics';
 
@@ -137,7 +138,7 @@ export function formatDailySalesReport(
   date: Date = new Date()
 ): string {
   const dayMovements = movements.filter((m) => {
-    if (m.type !== 'sale' && m.type !== 'return' && m.type !== 'transfer') {
+    if (!isReportMovement(m)) {
       return false;
     }
     const created = new Date(m.createdAt);
@@ -151,11 +152,17 @@ export function formatDailySalesReport(
   const grossSold = daySales.reduce((sum, m) => sum + Math.abs(m.delta), 0);
   const totalReturned = dayReturns.reduce((sum, m) => sum + Math.abs(m.delta), 0);
   const netSold = Math.max(0, grossSold - totalReturned);
-  const totalTransferred = dayTransfers.reduce((sum, m) => sum + Math.abs(m.delta), 0);
+  const transfersUndone = dayMovements
+    .filter(isTransferReversal)
+    .reduce((sum, m) => sum + m.delta, 0);
+  const totalTransferred = Math.max(
+    0,
+    dayTransfers.reduce((sum, m) => sum + Math.abs(m.delta), 0) - transfersUndone
+  );
 
   const dateStr = formatTrDateOnly(date);
 
-  if ((daySales.length === 0 || netSold === 0) && dayTransfers.length === 0) {
+  if ((daySales.length === 0 || netSold === 0) && totalTransferred === 0) {
     return `📊 *Samsung Standı Günlük Satış Özeti*\n📅 ${dateStr}\n\nBugün henüz satış kaydı bulunmuyor.`;
   }
 
@@ -205,7 +212,7 @@ export function formatDailySalesReport(
     lines.push('', 'Bugün satış kaydı bulunmuyor.');
   }
 
-  if (dayTransfers.length > 0) {
+  if (totalTransferred > 0) {
     lines.push('', `🚚 *Mağaza Sevkleri (${totalTransferred} adet — satışa dahil değildir):*`);
     const sortedTransfers = [...dayTransfers].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -220,6 +227,9 @@ export function formatDailySalesReport(
       lines.push(
         `• ${time} — *${sanitizeWhatsAppText(m.modelSnapshot)}* ${sanitizeWhatsAppText(m.storageSnapshot)} ${sanitizeWhatsAppText(m.colorSnapshot)} (-${qty}) • ${sanitizeWhatsAppText(m.staffName)}${notePart}`
       );
+    }
+    if (transfersUndone > 0) {
+      lines.push(`↩️ Geri alınan sevk: ${transfersUndone} adet`);
     }
   }
 

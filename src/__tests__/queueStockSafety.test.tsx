@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -82,6 +82,11 @@ const h = vi.hoisted(() => {
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => h.client }));
 
 import { App } from '../App';
+import { MovementsView } from '../components/history/MovementsView';
+import { TargetsView } from '../components/targets/TargetsView';
+import { getReversalMovementId } from '../utils/movements';
+import { calculateMonthlyCommission } from '../utils/commissionEngine';
+import { computePeriodSalesReport } from '../utils/salesReportAnalytics';
 import { isRetryableSyncError } from '../services/syncService';
 import { InventoryProvider, useInventory, type InventoryContextValue } from '../store/InventoryContext';
 
@@ -256,5 +261,124 @@ describe('Eski sürümden kalan kuyruk', () => {
     await waitFor(() => expect(pending()).toHaveLength(0));
     expect(qty(1)).toBe(7);
     expect(h.db.stock_variants[0].teknosa_price).toBe(100);
+  });
+});
+
+const mrow = (n: number, at: string, extra: any = {}) => ({ id: uid(1000 + n), store_code: STORE, variant_id: uid(1), model_snapshot: 'Galaxy S26', storage_snapshot: '256 GB', color_snapshot: 'Siyah', type: 'sale', delta: -1, prev_qty: 5, new_qty: 4, barcode_used: null, imei_note: null, staff_name: 'Sefa', note: null, created_at: at, ...extra });
+
+describe('İade ve sevk geri alma', () => {
+  const button = (name: RegExp) => screen.getByRole('button', { name });
+
+  it('toast ile geri alınan satış Geçmiş ekranından tekrar iade edilemez', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    await mount(<MovementsView />);
+    await act(async () => { await ctx.adjustStock(uid(1), -1, 'sale'); });
+    await act(async () => { await ctx.undoLastAction(); });
+    expect(qty(1)).toBe(10);
+    expect(screen.getByRole('button', { name: /İade İşlendi/ })).toBeDisabled();
+  });
+
+  it('iki cihaz aynı satışı iade ederse stok bir kez artar', async () => {
+    h.db.stock_variants = [vrow(1, 9)];
+    h.db.stock_movements = [mrow(1, new Date().toISOString())];
+    await mount(<MovementsView />);
+    const reversal = getReversalMovementId(uid(1001))!;
+    await h.client.rpc('adjust_variant_stock', { p_store_code: STORE, p_variant_id: uid(1), p_delta: 1, p_type: 'return', p_staff_name: 'Sefa', p_note: null, p_movement_id: reversal });
+    expect(qty(1)).toBe(10);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /İade \/ Geri Al/ })); });
+    expect(qty(1)).toBe(10);
+    expect(ctx.variants[0].quantity).toBe(10);
+  });
+
+  it('başka cihazda iade edilmiş satış burada da iade edilmiş görünür', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    const at = new Date().toISOString();
+    h.db.stock_movements = [mrow(1, at), mrow(2, at, { id: getReversalMovementId(uid(1001)), type: 'return', delta: 1 })];
+    await mount(<MovementsView />);
+    expect(screen.getByRole('button', { name: /İade İşlendi/ })).toBeDisabled();
+  });
+
+  it.each([
+    ['satış', 'sale', /İade \/ Geri Al/, /İade İşlendi/],
+    ['sevk', 'transfer', /Sevki Geri Al/, /Sevk Geri Alındı/],
+  ])('%s geri alınınca düğme kapanır ve stok bir kez artar', async (_ad, type, acik, kapali) => {
+    h.db.stock_variants = [vrow(1, 9)];
+    h.db.stock_movements = [mrow(1, new Date().toISOString(), { type })];
+    await mount(<MovementsView />);
+    await act(async () => { fireEvent.click(button(acik)); });
+    expect(qty(1)).toBe(10);
+    expect(button(kapali)).toBeDisabled();
+    expect(h.db.stock_movements).toHaveLength(2);
+    expect(ctx.movements).toHaveLength(2);
+  });
+
+  it('kaydedilemeyen iadede düğme tekrar açılır', async () => {
+    h.db.stock_variants = [vrow(1, 9)];
+    h.db.stock_movements = [mrow(1, new Date().toISOString())];
+    await mount(<MovementsView />);
+    h.db.fail = (t: string) => t === 'rpc';
+    await act(async () => { fireEvent.click(button(/İade \/ Geri Al/)); });
+    expect(qty(1)).toBe(9);
+    expect(button(/İade \/ Geri Al/)).toBeEnabled();
+  });
+
+  it('yanlışlıkla yapılan iade "Geri Al" ile geri alınabilir', async () => {
+    h.db.stock_variants = [vrow(1, 9)];
+    h.db.stock_movements = [mrow(1, new Date().toISOString())];
+    await mount(<MovementsView />);
+    await act(async () => { fireEvent.click(button(/İade \/ Geri Al/)); });
+    expect(qty(1)).toBe(10);
+    await act(async () => { await ctx.undoLastAction(); });
+    expect(qty(1)).toBe(9);
+    expect(h.db.stock_movements).toHaveLength(3);
+  });
+
+  it('013 uygulanmamış sunucuda satış ve iade çalışmaya devam eder', async () => {
+    h.db.has013 = false; h.db.stock_variants = [vrow(1, 10)];
+    await mount(<MovementsView />);
+    await act(async () => { await ctx.adjustStock(uid(1), -1, 'sale'); });
+    expect(qty(1)).toBe(9);
+    expect(ctx.movements).toHaveLength(1);
+    await act(async () => { fireEvent.click(button(/İade \/ Geri Al/)); });
+    expect(qty(1)).toBe(10);
+    expect(button(/İade İşlendi/)).toBeDisabled();
+  });
+
+  it('geri alınan sevk rapor ve hedeflerde sevk sayılmaz, prim değişmez', () => {
+    const base = { storeCode: STORE, variantId: uid(1), modelSnapshot: 'Galaxy S26', storageSnapshot: '256 GB', colorSnapshot: 'Siyah', prevQty: 0, newQty: 0, staffName: 'Sefa', createdAt: new Date().toISOString() };
+    const list = [
+      { ...base, id: 's', type: 'sale' as const, delta: -3 },
+      { ...base, id: 'a', type: 'transfer' as const, delta: -4 },
+      { ...base, id: 'c', type: 'transfer' as const, delta: -2 },
+      { ...base, id: 'b', type: 'adjust' as const, delta: 4, note: 'Sevk geri alındı' },
+      { ...base, id: 'd', type: 'adjust' as const, delta: 9, note: 'Sayım düzeltmesi' },
+    ];
+    expect(computePeriodSalesReport(list, []).transferredCount).toBe(2);
+    const r = calculateMonthlyCommission(list, { flagshipTarget: 10, massTarget: 10 });
+    expect(r.transferredExcludedCount).toBe(2);
+    expect(r.flagship.netSold).toBe(3);
+  });
+});
+
+describe('Hedefler ay değişimi', () => {
+  it('hızlı ay değişiminde geç gelen yanıt başka ayın satışını göstermez', async () => {
+    const now = new Date(); const cur = new Date(now.getFullYear(), now.getMonth(), 5, 12).toISOString();
+    h.db.stock_variants = [vrow(1, 10)];
+    h.db.stock_movements = [mrow(1, cur, { delta: -7 })];
+    const curStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+    let release: () => void = () => {}; const gate = new Promise<void>((r) => { release = r; });
+    let armed = false;
+    h.db.delay = async (q: any) => { if (armed && q.t === 'stock_movements' && q.gteV === curStart) await gate; };
+    await mount(<TargetsView />);
+    armed = true;
+    fireEvent.click(screen.getByRole('button', { name: /Önceki ay/i }));
+    await act(async () => {}); 
+    fireEvent.click(screen.getByRole('button', { name: /Sonraki ay/i }));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: /Önceki ay/i }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(document.body.textContent).toContain('0 / 162 adet');
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 30)); });
+    expect(document.body.textContent).toContain('0 / 162 adet');
   });
 });

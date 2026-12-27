@@ -18,6 +18,7 @@ import {
   sanitizeCommissionTiersByCategory,
 } from '../data/commissionConfig';
 import { normalizeTurkish } from '../utils/colors';
+import { isReportMovement } from '../utils/movements';
 import { sanitizeTeknosaUrl } from '../utils/priceUtils';
 
 export interface CloudAuthUser {
@@ -567,7 +568,7 @@ export async function fetchMovementsByDateRange(
       .eq('store_code', config.storeCode)
       .gte('created_at', startIso)
       .lte('created_at', endIso)
-      .in('type', ['sale', 'return', 'transfer'])
+      .in('type', ['sale', 'return', 'transfer', 'adjust'])
       .order('created_at', { ascending: false })
       .range(from, to);
 
@@ -585,7 +586,7 @@ export async function fetchMovementsByDateRange(
     }
   }
 
-  return rows.map(rowToMovement);
+  return rows.map(rowToMovement).filter(isReportMovement);
 }
 
 interface MonthlyTargetRow {
@@ -732,11 +733,13 @@ export async function rpcAdjustStock(
     barcodeUsed?: string;
     imeiNote?: string;
     note?: string;
+    /** Aynı kimlikle ikinci kez gelen işlem stoğu değiştirmez (013 migrasyonu). */
+    movementId?: string;
   }
 ): Promise<{ variant: StockVariant; movement: StockMovement }> {
   const client = getSupabaseClient(config);
 
-  const { data, error } = await client.rpc('adjust_variant_stock', {
+  const args = {
     p_store_code: config.storeCode,
     p_variant_id: params.variantId,
     p_delta: params.delta,
@@ -745,7 +748,18 @@ export async function rpcAdjustStock(
     p_barcode_used: params.barcodeUsed ?? null,
     p_imei_note: params.imeiNote ?? null,
     p_note: params.note ?? null,
-  });
+  };
+  const movementId =
+    params.movementId && UUID_RE.test(params.movementId) ? params.movementId : undefined;
+
+  let { data, error } = await client.rpc(
+    'adjust_variant_stock',
+    movementId ? { ...args, p_movement_id: movementId } : args
+  );
+  if (error && movementId && error.code === 'PGRST202') {
+    // 013 uygulanmamış: fonksiyon hiç çalışmadı, eski imzayla güvenle çağrılır.
+    ({ data, error } = await client.rpc('adjust_variant_stock', args));
+  }
 
   if (error) {
     throw toSyncError('Stok güncelleme RPC hatası', error);

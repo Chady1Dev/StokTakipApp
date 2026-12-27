@@ -4,6 +4,7 @@ import {
   canonicalizeModelName,
   getModelDedupeKey,
 } from '../data/samsungCatalog';
+import { isReportMovement } from './movements';
 import { inferSeriesFromModel } from './noteParser';
 
 export interface SeriesSalesSummary {
@@ -151,7 +152,7 @@ export function computePeriodSalesReport(
   >();
 
   for (const m of movements) {
-    if (m.type !== 'sale' && m.type !== 'return' && m.type !== 'transfer') {
+    if (!isReportMovement(m)) {
       continue;
     }
 
@@ -192,9 +193,10 @@ export function computePeriodSalesReport(
       bySeries: {},
     };
 
-    if (m.type === 'transfer') {
-      transferredCount += qty;
-      dayEntry.transferredCount += qty;
+    if (m.type === 'transfer' || m.type === 'adjust') {
+      const signedTransfer = m.type === 'transfer' ? qty : -qty;
+      transferredCount += signedTransfer;
+      dayEntry.transferredCount += signedTransfer;
       dailyAccum.set(dateKey, dayEntry);
       continue;
     }
@@ -319,7 +321,7 @@ export function computePeriodSalesReport(
         dateKey: day.dateKey,
         dateLabel: day.dateLabel,
         netSold: Math.max(0, day.net),
-        transferredCount: day.transferredCount,
+        transferredCount: Math.max(0, day.transferredCount),
         bySeries: cleanBySeries,
       };
     })
@@ -341,7 +343,7 @@ export function computePeriodSalesReport(
     netSold,
     grossSold,
     returnedCount,
-    transferredCount,
+    transferredCount: Math.max(0, transferredCount),
     activeDays,
     totalDays,
     dailyAverage,

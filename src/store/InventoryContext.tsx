@@ -84,6 +84,11 @@ import {
   upsertMonthlyTargetCloud,
   upsertVariantCloud,
 } from '../services/syncService';
+import {
+  getReversalMovementId,
+  isReportMovement,
+  reconcileMovement,
+} from '../utils/movements';
 
 const STORAGE_KEYS = {
   variants: 'stok_variants_v1',
@@ -195,6 +200,8 @@ interface AdjustMeta {
   imeiNote?: string;
   note?: string;
   skipUndo?: boolean;
+  /** Geri alma işlemlerinde her telefonda aynı olan hareket kimliği. */
+  movementId?: string;
 }
 
 export type AddVariantResult =
@@ -708,6 +715,22 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const applyServerMovement = useCallback(
+    (localId: string | undefined, server: StockMovement) => {
+      if (localId && localId !== server.id) {
+        setUndoEntry((prev) =>
+          prev?.originalMovementId === localId ? { ...prev, originalMovementId: server.id } : prev
+        );
+      }
+      setMovements((prev) => {
+        const next = reconcileMovement(prev, localId, server);
+        writeStorageJson(STORAGE_KEYS.movements, next);
+        return next;
+      });
+    },
+    []
+  );
+
   const flushPendingQueue = useCallback(async () => {
     if (isFlushingRef.current) {
       return;
@@ -760,22 +783,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               barcodeUsed: payload.barcodeUsed,
               imeiNote: payload.imeiNote,
               note: payload.note,
+              movementId: payload.localMovementId,
             });
             setVariants((prev) => {
               const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
               writeStorageJson(STORAGE_KEYS.variants, next);
               return next;
             });
-            if (payload.localMovementId) {
-              setMovements((prev) => {
-                const alreadyHasServer = prev.some((m) => m.id === res.movement.id);
-                const next = alreadyHasServer
-                  ? prev.filter((m) => m.id !== payload.localMovementId)
-                  : prev.map((m) => (m.id === payload.localMovementId ? res.movement : m));
-                writeStorageJson(STORAGE_KEYS.movements, next);
-                return next;
-              });
-            }
+            applyServerMovement(payload.localMovementId, res.movement);
           } else if (op.kind === 'upsert') {
             const variant = op.payload.variant as StockVariant;
             // Eski sürümden kalan düzenlemelerde adet yazılmaz; ürün bulutta yoksa eklenir.
@@ -880,7 +895,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     } finally {
       isFlushingRef.current = false;
     }
-  }, []);
+  }, [applyServerMovement]);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null && typeof window !== 'undefined') {
@@ -1387,8 +1402,12 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         updatedBy: actor,
       };
 
+      if (meta?.movementId && movementsRef.current.some((m) => m.id === meta.movementId)) {
+        return null;
+      }
+
       const optimisticMovement: StockMovement = {
-        id: generateUuid(),
+        id: meta?.movementId ?? generateUuid(),
         storeCode: target.storeCode,
         variantId: target.id,
         modelSnapshot: target.model,
@@ -1442,20 +1461,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             barcodeUsed: meta?.barcodeUsed,
             imeiNote: meta?.imeiNote,
             note: meta?.note,
+            movementId: optimisticMovement.id,
           });
           setVariants((prev) => {
             const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
             writeStorageJson(STORAGE_KEYS.variants, next);
             return next;
           });
-          setMovements((prev) => {
-            const alreadyHasServer = prev.some((m) => m.id === res.movement.id);
-            const next = alreadyHasServer
-              ? prev.filter((m) => m.id !== optimisticMovement.id)
-              : prev.map((m) => (m.id === optimisticMovement.id ? res.movement : m));
-            writeStorageJson(STORAGE_KEYS.movements, next);
-            return next;
-          });
+          applyServerMovement(optimisticMovement.id, res.movement);
           if (res.movement.delta === 0) {
             setUndoEntry((prev) =>
               prev?.originalMovementId === optimisticMovement.id ? null : prev
@@ -1506,7 +1519,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       return optimisticMovement;
     },
-    [recoverFromLostWrite, notifyLocalTabs]
+    [applyServerMovement, recoverFromLostWrite, notifyLocalTabs]
   );
 
   const undoLastAction = useCallback(async () => {
@@ -1525,6 +1538,12 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     await adjustStock(currentUndo.variantId, reverseDelta, undoType, {
       note: `Geri alındı: ${currentUndo.label}`,
       skipUndo: true,
+      // Satış/sevk geri alması her telefonda aynı kimliği taşır. İadenin geri alınması
+      // bu kimliği kullanmaz; aksi halde asıl satışın kimliğiyle çakışır.
+      movementId:
+        currentUndo.originalMovementId && (origType === 'sale' || origType === 'transfer')
+          ? getReversalMovementId(currentUndo.originalMovementId)
+          : undefined,
     });
   }, [undoEntry, adjustStock]);
 
@@ -1987,23 +2006,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               type: qtyMovementType,
               staffName: actor,
               note: qtyMovementNote,
+              movementId: optimisticMovement?.id,
             });
             setVariants((prev) => {
               const next = prev.map((v) => (v.id === res.variant.id ? res.variant : v));
               writeStorageJson(STORAGE_KEYS.variants, next);
               return next;
             });
-            if (optimisticMovement) {
-              const localMovId = optimisticMovement.id;
-              setMovements((prev) => {
-                const alreadyHasServer = prev.some((m) => m.id === res.movement.id);
-                const next = alreadyHasServer
-                  ? prev.filter((m) => m.id !== localMovId)
-                  : prev.map((m) => (m.id === localMovId ? res.movement : m));
-                writeStorageJson(STORAGE_KEYS.movements, next);
-                return next;
-              });
-            }
+            applyServerMovement(optimisticMovement?.id, res.movement);
           }
         } catch (err) {
           if (!isRetryableSyncError(err)) {
@@ -2032,7 +2042,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       return { ok: true };
     },
-    [recoverFromLostWrite, notifyLocalTabs]
+    [applyServerMovement, recoverFromLostWrite, notifyLocalTabs]
   );
 
   const deleteVariant = useCallback(
@@ -3048,7 +3058,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       const filterLocalRange = () =>
         movementsRef.current.filter((m) => {
-          if (m.type !== 'sale' && m.type !== 'return' && m.type !== 'transfer') {
+          if (!isReportMovement(m)) {
             return false;
           }
           const ts = new Date(m.createdAt).getTime();

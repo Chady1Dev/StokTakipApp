@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -152,18 +152,25 @@ export function ReportsView() {
   const [copiedTarget, setCopiedTarget] = useState<'period' | 'stock' | 'sales' | null>(null);
   const [includePricesInReport, setIncludePricesInReport] = useState(false);
 
+  const loadSeqRef = useRef(0);
   const loadRangeReport = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const s = parseDateInputValue(startDateStr);
     const e = parseDateInputValue(endDateStr);
     setIsLoadingRange(true);
     setRangeError(null);
     try {
       const res = await fetchMovementsInRange(s, e);
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       setRangeMovements(res.movements);
       setRangeSource(res.source);
       setRangeError(res.error ?? null);
     } finally {
-      setIsLoadingRange(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoadingRange(false);
+      }
     }
   }, [startDateStr, endDateStr, fetchMovementsInRange]);
 

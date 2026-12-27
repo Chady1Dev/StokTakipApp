@@ -12,6 +12,7 @@ import {
 } from '../data/commissionConfig';
 import { canonicalizeModelName, getModelDedupeKey } from '../data/samsungCatalog';
 import type { StockMovement } from '../types/inventory';
+import { isReportMovement } from './movements';
 
 export interface SegmentCommissionBreakdown {
   category: ActiveCommissionCategory;
@@ -202,13 +203,13 @@ export function calculateMonthlyCommission(
   let outOfScopeNet = 0;
 
   for (const m of movements) {
-    if (m.type !== 'sale' && m.type !== 'return' && m.type !== 'transfer') {
+    if (!isReportMovement(m)) {
       continue;
     }
 
     const qty = Math.abs(m.delta);
-    if (m.type === 'transfer') {
-      transferredExcludedCount += qty;
+    if (m.type === 'transfer' || m.type === 'adjust') {
+      transferredExcludedCount += m.type === 'transfer' ? qty : -qty;
       continue;
     }
 
@@ -287,7 +288,7 @@ export function calculateMonthlyCommission(
     totalProjectedAt80: flagship.projectedAt80 + mass.projectedAt80,
     totalProjectedAt90: flagship.projectedAt90 + mass.projectedAt90,
     totalProjectedAt100: flagship.projectedAt100 + mass.projectedAt100,
-    transferredExcludedCount,
+    transferredExcludedCount: Math.max(0, transferredExcludedCount),
     outOfScopeSoldCount: Math.max(0, outOfScopeNet),
     staffContributions,
   };

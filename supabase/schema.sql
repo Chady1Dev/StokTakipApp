@@ -481,6 +481,12 @@ grant execute on function public.admin_update_store_member(uuid, text, text, tex
 -- 9. Atomik Stok Güncelleme RPC Fonksiyonu (SECURITY INVOKER -> RLS'yi zorunlu kılar)
 -- İki danışman aynı anda satış yapsa bile satır kilidi (FOR UPDATE) ile
 -- stok kaymasını (race condition) engeller.
+-- p_movement_id: istemcinin ürettiği hareket kimliği. Aynı kimlikle tekrar gelen istek
+-- (yanıtı kaybolan satış, ikinci cihazdan aynı iade) stoğu ikinci kez değiştirmez.
+drop function if exists public.adjust_variant_stock(
+  text, uuid, integer, text, text, text, text, text
+);
+
 create or replace function public.adjust_variant_stock(
   p_store_code text,
   p_variant_id uuid,
@@ -489,7 +495,8 @@ create or replace function public.adjust_variant_stock(
   p_staff_name text,
   p_barcode_used text default null,
   p_imei_note text default null,
-  p_note text default null
+  p_note text default null,
+  p_movement_id uuid default null
 )
 returns jsonb
 language plpgsql
@@ -544,6 +551,24 @@ begin
     raise exception 'Varyant bulunamadı (store_code=%, id=%)', v_store_code, p_variant_id;
   end if;
 
+  -- Satır kilidi alındıktan sonra bakılır; eşzamanlı iki tekrar da burada elenir.
+  if p_movement_id is not null then
+    select *
+      into v_movement
+      from public.stock_movements
+     where id = p_movement_id
+       and store_code = v_store_code;
+    if found then
+      if v_movement.variant_id is distinct from v_variant.id then
+        raise exception 'Geçersiz hareket kimliği: farklı bir varyanta ait';
+      end if;
+      return jsonb_build_object(
+        'variant', to_jsonb(v_variant),
+        'movement', to_jsonb(v_movement)
+      );
+    end if;
+  end if;
+
   v_prev_qty := v_variant.quantity;
 
   if p_type in ('sale', 'transfer') and (v_prev_qty + p_delta) < 0 then
@@ -566,6 +591,7 @@ begin
    returning * into v_variant;
 
   insert into public.stock_movements (
+    id,
     store_code,
     variant_id,
     model_snapshot,
@@ -581,6 +607,7 @@ begin
     note
   )
   values (
+    coalesce(p_movement_id, gen_random_uuid()),
     v_store_code,
     v_variant.id,
     v_variant.model,
@@ -605,10 +632,10 @@ end;
 $$;
 
 revoke all on function public.adjust_variant_stock(
-  text, uuid, integer, text, text, text, text, text
+  text, uuid, integer, text, text, text, text, text, uuid
 ) from public, anon;
 grant execute on function public.adjust_variant_stock(
-  text, uuid, integer, text, text, text, text, text
+  text, uuid, integer, text, text, text, text, text, uuid
 ) to authenticated, service_role;
 
 -- 10. Row Level Security (RLS) ve En Az Ayrıcalık İzinleri
