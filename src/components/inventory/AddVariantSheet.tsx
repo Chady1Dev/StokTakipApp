@@ -119,9 +119,13 @@ export function AddVariantSheet({ isOpen, onClose }: AddVariantSheetProps) {
     setSubmitting(true);
     setError('');
     try {
-      await adjustStock(matchedDuplicate.id, addAmountToExisting, 'restock', {
+      const saved = await adjustStock(matchedDuplicate.id, addAmountToExisting, 'restock', {
         note: 'Hızlı Ekle üzerinden mevcut stoğa eklendi',
       });
+      if (!saved) {
+        setError('İşlem kaydedilemedi. Tekrar denemeden önce stok adedini kontrol edin.');
+        return;
+      }
       onClose();
     } catch {
       setError('Mevcut stoğa eklenirken bir sorun oluştu.');
@@ -160,6 +164,10 @@ export function AddVariantSheet({ isOpen, onClose }: AddVariantSheetProps) {
       });
       if (result.status === 'duplicate') {
         setSubmittedDuplicate(result.existing);
+        return;
+      }
+      if (result.status === 'failed') {
+        setError(result.error);
         return;
       }
       onClose();

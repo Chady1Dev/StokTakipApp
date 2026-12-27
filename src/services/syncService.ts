@@ -293,8 +293,8 @@ export function isRetryableSyncError(err: unknown): boolean {
 
     if (
       code === 'P0001' ||
-      code.startsWith('22') ||
-      code.startsWith('23') ||
+      /^22\w{3}$/.test(code) ||
+      /^23\w{3}$/.test(code) ||
       code === '42501' ||
       code === '42703' ||
       code === '42P01' ||
@@ -435,6 +435,17 @@ export function formatSupabaseError(err: unknown, fallback = 'Supabase bağlant�
   return fallback;
 }
 
+const REST_TIMEOUT_MS = 20_000;
+
+/** Zayıf bağlantıda askıda kalan veri istekleri sonsuza kadar beklenmez. */
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  if (init?.signal || !url.includes('/rest/v1/') || typeof AbortSignal.timeout !== 'function') {
+    return fetch(input, init);
+  }
+  return fetch(input, { ...init, signal: AbortSignal.timeout(REST_TIMEOUT_MS) });
+};
+
 const clientCache = new Map<string, SupabaseClient>();
 
 function getSupabaseClient(config: CloudConfig): SupabaseClient {
@@ -456,6 +467,7 @@ function getSupabaseClient(config: CloudConfig): SupabaseClient {
   }
 
   const client = createClient(url, anonKey, {
+    global: { fetch: fetchWithTimeout },
     auth: {
       persistSession: true,
       autoRefreshToken: true,

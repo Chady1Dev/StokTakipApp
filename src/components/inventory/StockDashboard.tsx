@@ -173,7 +173,7 @@ export function StockDashboard({
         }
         vibrateFeedback('error');
         setAdjustError(
-          'İşlem buluta kaydedilemedi. Bağlantıyı veya Ayarlar ekranındaki senkronizasyon uyarısını kontrol edin.'
+          'İşlem kaydedilemedi. Tekrar denemeden önce bağlantıyı ve stok adedini kontrol edin.'
         );
         return;
       }

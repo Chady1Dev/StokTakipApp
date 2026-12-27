@@ -150,11 +150,13 @@ export function SettingsView({
   };
 
   const handleResetAllData = async () => {
-    await resetAllDataToEmpty();
+    const ok = await resetAllDataToEmpty();
     setConfirmReset(false);
     setBackupFeedback({
-      ok: true,
-      message: 'Stok ve yerel önbellek sıfırlandı (0 başlangıç).',
+      ok,
+      message: ok
+        ? 'Stok ve yerel önbellek sıfırlandı (0 başlangıç).'
+        : 'Sıfırlama tamamlanamadı. Stok listesini kontrol edin.',
     });
   };
 
@@ -336,14 +338,17 @@ export function SettingsView({
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-1">
-              <span className="font-semibold text-slate-600 dark:text-slate-300">
-                Bekleyen Kuyruk
-              </span>
-              <span className="font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
-                {syncStatus.pendingCount} işlem
-              </span>
-            </div>
+            {/* Yalnızca eski sürümden gönderilmemiş işlem kaldıysa görünür */}
+            {syncStatus.pendingCount > 0 && (
+              <div className="flex items-center justify-between pt-1">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Bekleyen Kuyruk
+                </span>
+                <span className="font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
+                  {syncStatus.pendingCount} işlem
+                </span>
+              </div>
+            )}
           </div>
         )}
 

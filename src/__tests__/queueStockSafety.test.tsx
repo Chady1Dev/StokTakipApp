@@ -1,5 +1,5 @@
-import { act, render, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
   const net = { code: '', message: 'TypeError: Failed to fetch', details: '', hint: '' };
@@ -81,6 +81,8 @@ const h = vi.hoisted(() => {
 });
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => h.client }));
 
+import { App } from '../App';
+import { isRetryableSyncError } from '../services/syncService';
 import { InventoryProvider, useInventory, type InventoryContextValue } from '../store/InventoryContext';
 
 const STORE = 'TEKNOSA-SAMSUNG-01';
@@ -104,46 +106,155 @@ beforeEach(() => {
 });
 
 
-describe('Kuyruktaki alan güncellemesi stok adedine dokunmaz', () => {
-  it('kuyruktaki fiyat güncellemesi başkasının satışının üzerine yazmaz', async () => {
+const pending = () => JSON.parse(localStorage.getItem('stok_pending_ops_v1') ?? '[]');
+const setOnline = (value: boolean) => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value });
+  window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+};
+afterEach(() => { Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }); });
+
+describe('Uygulama çevrimdışı çalışmaz', () => {
+  const openApp = async () => {
+    render(<App />);
+    await screen.findByText('Toplam Adet');
+    await waitFor(() => expect(screen.queryByText('Bağlantı yok')).not.toBeInTheDocument());
+  };
+
+  it('internet gidince ekranı kilitler, gelince güncel stokla açar', async () => {
     h.db.stock_variants = [vrow(1, 10)];
-    await mount();
-    h.db.fail = (t: string, op: string) => t === 'stock_variants' && op === 'update';
-    await act(async () => { await ctx.batchUpdatePrices([{ variantId: uid(1), teknosaPrice: 50000 }]); });
-    expect(ctx.syncStatus.pendingCount).toBe(1);
-    h.db.fail = () => false;
-    h.db.stock_variants[0].quantity = 7;
-    await act(async () => { await ctx.flushPendingQueue(); });
-    expect(qty(1)).toBe(7);
-    expect(h.db.stock_variants[0].teknosa_price).toBe(50000);
-    expect(ctx.variants[0].quantity).toBe(7);
+    render(<InventoryProvider><Probe /></InventoryProvider>);
+    await waitFor(() => expect(ctx.variants[0]?.quantity).toBe(10));
+    expect(ctx.isOffline).toBe(false);
+    act(() => setOnline(false));
+    expect(ctx.isOffline).toBe(true);
+    h.db.stock_variants[0].quantity = 6;
+    act(() => setOnline(true));
+    expect(ctx.isOffline).toBe(true);
+    await waitFor(() => expect(ctx.isOffline).toBe(false));
+    expect(ctx.variants[0].quantity).toBe(6);
   });
 
-  it('kuyrukta fiyat silme işlemi kaybolmaz', async () => {
-    h.db.stock_variants = [vrow(1, 7, { teknosa_price: 100 })];
+  it('kilit ekranını gösterir ve arkadaki ekranı dokunulmaz yapar', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    await openApp();
+    act(() => setOnline(false));
+    expect(screen.getByRole('alertdialog', { name: 'Bağlantı yok' })).toBeInTheDocument();
+    expect(screen.getByText('Toplam Adet').closest('[inert]')).not.toBeNull();
+    act(() => setOnline(true));
+    await waitFor(() => expect(screen.queryByText('Bağlantı yok')).not.toBeInTheDocument());
+    expect(screen.getByText('Toplam Adet').closest('[inert]')).toBeNull();
+  });
+
+  it('internetsiz açılırsa da kilitlidir', () => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    h.db.offline = true;
+    render(<App />);
+    expect(screen.getByRole('alertdialog', { name: 'Bağlantı yok' })).toBeInTheDocument();
+  });
+
+  it('wifi bağlı ama internet yoksa ilk işlemde kilitler, işlemi saklamaz', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    await openApp();
+    render(<InventoryProvider><Probe /></InventoryProvider>);
+    await waitFor(() => expect(ctx.syncStatus.state).toBe('synced'));
+    h.db.offline = true;
+    let saved: unknown;
+    await act(async () => { saved = await ctx.adjustStock(uid(1), -1, 'sale'); });
+    expect(saved).toBeNull();
+    expect(ctx.isOffline).toBe(true);
+    expect(pending()).toHaveLength(0);
+    h.db.offline = false;
+    act(() => ctx.reconnectCloud());
+    await waitFor(() => expect(ctx.isOffline).toBe(false));
+    expect(ctx.variants[0].quantity).toBe(10);
+    expect(qty(1)).toBe(10);
+    expect(ctx.lostWriteNotice).toMatch(/kaydedilmemiş olabilir/);
+  });
+
+  it('sunucuya ulaşıp yanıtı kaybolan satış ikinci kez gönderilmez', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
     await mount();
-    h.db.fail = (_t: string, op: string) => op === 'update';
-    await act(async () => { await ctx.batchUpdatePrices([{ variantId: uid(1), teknosaPrice: null }]); });
-    h.db.fail = () => false;
+    h.db.loseRpcResponse = 1;
+    await act(async () => { await ctx.adjustStock(uid(1), -1, 'sale'); });
     await act(async () => { await ctx.flushPendingQueue(); });
-    expect(h.db.stock_variants[0].teknosa_price).toBeNull();
+    expect(qty(1)).toBe(9);
+    expect(ctx.variants[0].quantity).toBe(9);
+    expect(ctx.movements).toHaveLength(1);
+    expect(ctx.undoEntry).toBeNull();
+    expect(ctx.lostWriteNotice).not.toBeNull();
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['fiyat', () => ctx.batchUpdatePrices([{ variantId: uid(1), teknosaPrice: 50000 }])],
+    ['barkod ekleme', () => ctx.bindBarcodeToVariant(uid(1), '8806090000001')],
+    ['barkod silme', () => ctx.unbindBarcodeFromVariant(uid(1), '111')],
+    ['ürün düzenleme', () => ctx.updateVariant(uid(1), { quantity: 12, minStock: 3 })],
+    ['ürün silme', () => ctx.deleteVariant(uid(1))],
+    ['model silme', () => ctx.deleteModel('Galaxy S26')],
+    ['yeni ürün', () => ctx.addVariant({ series: 'S Serisi', model: 'Galaxy S26', storage: '512 GB', colorName: 'Mor', colorHex: '#111111', quantity: 4, minStock: 5, barcodes: [] })],
+    ['sıfırlama', () => ctx.resetAllDataToEmpty()],
+  ])('%s kaydedilemezse saklanmaz, buluttaki hali geri gelir', async (_ad, islem) => {
+    h.db.stock_variants = [vrow(1, 10, { barcodes: ['111'] })];
+    await mount();
+    h.db.fail = (_t: string, op: string) => op !== 'select';
+    await act(async () => { await islem(); });
+    h.db.fail = () => false;
+    expect(pending()).toHaveLength(0);
+    expect(ctx.lostWriteNotice).not.toBeNull();
+    expect(ctx.variants).toHaveLength(1);
+    expect(ctx.variants[0]).toMatchObject({ quantity: 10, barcodes: ['111'], minStock: 5 });
+    expect(ctx.variants[0].teknosaPrice).toBeUndefined();
+  });
+
+  it('kaydedilemeyen hedef eski haline döner', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    await mount();
+    const before = ctx.getMonthlyTarget('2026-12').flagshipTarget;
+    h.db.fail = (t: string, op: string) => t === 'monthly_targets' && op === 'upsert';
+    let res: any;
+    await act(async () => { res = await ctx.saveMonthlyTarget('2026-12', before + 50, 10); });
+    expect(res.ok).toBe(false);
+    expect(ctx.getMonthlyTarget('2026-12').flagshipTarget).toBe(before);
+  });
+
+  it('zaman aşımı bağlantı hatası sayılır, veritabanı hatası sayılmaz', () => {
+    expect(isRetryableSyncError({ code: '23', message: 'TimeoutError: signal timed out' })).toBe(true);
+    expect(isRetryableSyncError({ code: '23505', message: 'duplicate' })).toBe(false);
+    expect(isRetryableSyncError({ code: '22P02', message: 'invalid input' })).toBe(false);
+  });
+
+  it('uyarı kapatılabilir', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    await mount();
+    h.db.loseRpcResponse = 1;
+    await act(async () => { await ctx.adjustStock(uid(1), -1, 'sale'); });
+    act(() => ctx.dismissSyncError());
+    expect(ctx.lostWriteNotice).toBeNull();
+  });
+});
+
+describe('Eski sürümden kalan kuyruk', () => {
+  const op = (kind: string, payload: unknown) =>
+    localStorage.setItem('stok_pending_ops_v1', JSON.stringify([{ id: 'eski', storeCode: STORE, kind, createdAt: '', payload }]));
+  const cached = { id: uid(1), storeCode: STORE, series: 'S Serisi', model: 'Galaxy S26', storage: '256 GB', colorName: 'Siyah', colorHex: '#111111', quantity: 10, minStock: 5, barcodes: [], teknosaPrice: 100, updatedAt: '', updatedBy: 'Sefa' };
+
+  it('bekleyen satış kaybolmaz', async () => {
+    h.db.stock_variants = [vrow(1, 10)];
+    op('adjust', { variantId: uid(1), delta: -2, type: 'sale', staffName: 'Gül' });
+    await mount();
+    await waitFor(() => expect(pending()).toHaveLength(0));
+    expect(qty(1)).toBe(8);
   });
 
   it.each([
-    ['barkod ekleme', () => ctx.bindBarcodeToVariant(uid(1), '8806090000001'), 7],
-    ['barkod silme', () => ctx.unbindBarcodeFromVariant(uid(1), '111'), 7],
-    ['ürün düzenleme', () => ctx.updateVariant(uid(1), { minStock: 3 }), 7],
-    ['adetli ürün düzenleme', () => ctx.updateVariant(uid(1), { quantity: 12 }), 9],
-  ])('bağlantı koptuğunda %s aradaki satışı ezmez', async (_ad, islem, beklenen) => {
-    h.db.stock_variants = [vrow(1, 10, { barcodes: ['111'] })];
+    ['upsert', { variant: cached }],
+    ['update_fields', { id: uid(1), patch: { teknosaPrice: 100 } }],
+  ])('bekleyen %s düzenlemesi stok adedini ezmez', async (kind, payload) => {
+    h.db.stock_variants = [vrow(1, 7)];
+    op(kind, payload);
     await mount();
-    h.db.fail = (_t: string, op: string) => op === 'update' || op === 'adjust_variant_stock';
-    await act(async () => { await islem(); });
-    expect(ctx.syncStatus.pendingCount).toBeGreaterThan(0);
-    h.db.fail = () => false;
-    h.db.stock_variants[0].quantity = 7;
-    await act(async () => { await ctx.flushPendingQueue(); });
-    expect(ctx.syncStatus.pendingCount).toBe(0);
-    expect(qty(1)).toBe(beklenen);
+    await waitFor(() => expect(pending()).toHaveLength(0));
+    expect(qty(1)).toBe(7);
+    expect(h.db.stock_variants[0].teknosa_price).toBe(100);
   });
 });

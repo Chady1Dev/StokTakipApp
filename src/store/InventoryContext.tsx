@@ -199,7 +199,8 @@ interface AdjustMeta {
 
 export type AddVariantResult =
   | { status: 'created'; variant: StockVariant }
-  | { status: 'duplicate'; existing: StockVariant };
+  | { status: 'duplicate'; existing: StockVariant }
+  | { status: 'failed'; error: string };
 
 export type UpdateVariantResult = { ok: true } | { ok: false; error: string };
 
@@ -231,6 +232,9 @@ export interface InventoryContextValue {
   undoEntry: UndoEntry | null;
   dismissUndo: () => void;
   dismissSyncError: () => void;
+  /** Bulut modunda bağlantı yok; uygulama kullanıma kapalıdır. */
+  isOffline: boolean;
+  lostWriteNotice: string | null;
   signInWithCredentials: (
     email: string,
     password: string
@@ -289,7 +293,7 @@ export interface InventoryContextValue {
   flushPendingQueue: () => Promise<void>;
   exportJsonBackup: () => string;
   importJsonBackup: (jsonText: string) => Promise<{ ok: boolean; message: string }>;
-  resetAllDataToEmpty: () => Promise<void>;
+  resetAllDataToEmpty: () => Promise<boolean>;
   fetchMovementsInRange: (
     startDate: Date,
     endDate: Date
@@ -501,10 +505,8 @@ function loadCachedAuthUser(): CloudAuthUser | null {
   return null;
 }
 
-/** Kuyruk JSON olarak saklanır; undefined alanlar kaybolmasın diye null yazılır. */
-function toQueuedPatch(patch: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v === undefined ? null : v]));
-}
+const LOST_WRITE_TR_MESSAGE =
+  'Bağlantı koptu, son işlem kaydedilmemiş olabilir. Tekrar girmeden önce stok adedini ve Hareketler ekranını kontrol edin.';
 
 const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
 
@@ -568,6 +570,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const [storeMembers, setStoreMembers] = useState<StoreMemberProfile[]>([]);
   const [storeMembersLoading, setStoreMembersLoading] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [browserOnline, setBrowserOnline] = useState(
+    () => typeof navigator === 'undefined' || navigator.onLine
+  );
+  const [connectionLost, setConnectionLost] = useState(false);
+  const [lostWriteNotice, setLostWriteNotice] = useState<string | null>(null);
   const [monthlyTargets, setMonthlyTargets] = useState<Record<string, MonthlyTargetConfig>>(
     loadInitialMonthlyTargets
   );
@@ -677,17 +684,28 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     broadcastRef.current?.notifyChange();
   }, []);
 
-  const enqueueOp = useCallback((op: PendingOperation) => {
-    const storeCode = op.storeCode || cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
-    const withStore: PendingOperation = { ...op, storeCode };
-    setPendingOps((prev) => {
-      if (prev.some((existing) => existing.id === withStore.id)) {
-        return prev;
+  /**
+   * Çevrimdışı işlem tutulmaz. Yazma sırasında bağlantı koparsa işlemin sunucuya ulaşıp
+   * ulaşmadığı bilinemez; bu yüzden tekrar gönderilmez, buluttaki gerçek durum yüklenir.
+   */
+  const recoverFromLostWrite = useCallback(async () => {
+    const cfg = cloudConfigRef.current;
+    const userId = authUserRef.current?.id;
+    setUndoEntry(null);
+    setLostWriteNotice(LOST_WRITE_TR_MESSAGE);
+    try {
+      const snapshot = await fetchStoreSnapshot(cfg);
+      if (authUserRef.current?.id !== userId) {
+        return;
       }
-      const next = [...prev, withStore];
-      writeStorageJson(STORAGE_KEYS.pendingOps, next);
-      return next;
-    });
+      writeStorageJson(STORAGE_KEYS.variants, snapshot.variants);
+      writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
+      setVariants(snapshot.variants);
+      setMovements(snapshot.movements);
+    } catch {
+      setConnectionLost(true);
+      setReconnectNonce((n) => n + 1);
+    }
   }, []);
 
   const flushPendingQueue = useCallback(async () => {
@@ -760,7 +778,15 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             }
           } else if (op.kind === 'upsert') {
             const variant = op.payload.variant as StockVariant;
-            const saved = await upsertVariantCloud(cfg, variant);
+            // Eski sürümden kalan düzenlemelerde adet yazılmaz; ürün bulutta yoksa eklenir.
+            const saved = op.payload.initMovement
+              ? await upsertVariantCloud(cfg, variant)
+              : await updateVariantFieldsCloud(cfg, variant.id, variant).catch((err: unknown) => {
+                  if ((err as { code?: string }).code === 'PGRST116') {
+                    return upsertVariantCloud(cfg, variant);
+                  }
+                  throw err;
+                });
             setVariants((prev) => {
               const next = prev.map((v) => (v.id === saved.id ? saved : v));
               writeStorageJson(STORAGE_KEYS.variants, next);
@@ -868,6 +894,21 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     reconnectAttemptRef.current = 0;
     setReconnectNonce((n) => n + 1);
   }, [clearReconnectTimer]);
+
+  // Bağlantı gidince ekran kilitlenir; bulut verisi yeniden yüklenmeden açılmaz
+  useEffect(() => {
+    const handleOffline = () => {
+      setBrowserOnline(false);
+      setConnectionLost(true);
+    };
+    const handleOnline = () => setBrowserOnline(true);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
 
   // Aktif danışman değiştiğinde Realtime kanalını koparmadan presence bilgisini güncelle
   useEffect(() => {
@@ -1106,6 +1147,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
         setVariants(snapshot.variants);
         setMovements(snapshot.movements);
+        setConnectionLost(false);
         if (snapshot.variants.length === 0 && snapshot.movements.length === 0) {
           try {
             localStorage.removeItem(STORAGE_KEYS.returnedIds);
@@ -1161,6 +1203,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         writeStorageJson(STORAGE_KEYS.movements, snapshot.movements);
         setVariants(snapshot.variants);
         setMovements(snapshot.movements);
+        setConnectionLost(false);
         if (snapshot.variants.length === 0 && snapshot.movements.length === 0) {
           try {
             localStorage.removeItem(STORAGE_KEYS.returnedIds);
@@ -1258,12 +1301,15 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
           errorMessage: formatSupabaseError(err, 'Bulut verisi alınamadı.'),
         }));
+        if (isRetryableSyncError(err)) {
+          setConnectionLost(true);
+        }
         scheduleBackoffReconnect();
       }
     })();
 
     const handleOnline = () => {
-      void refreshFromCloud();
+      reconnectCloud();
     };
     const handleVisibility = () => {
       if (
@@ -1453,32 +1499,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             return null;
           }
 
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'adjust',
-            createdAt: nowIso,
-            payload: {
-              variantId,
-              delta: rpcDelta,
-              type,
-              staffName: actor,
-              barcodeUsed: meta?.barcodeUsed,
-              imeiNote: meta?.imeiNote,
-              note: meta?.note,
-              localMovementId: optimisticMovement.id,
-            },
-          });
-          setSyncStatus((prev) => ({
-            ...prev,
-            state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-            errorMessage: formatSupabaseError(err, 'Bulut senkronizasyon hatası'),
-          }));
+          await recoverFromLostWrite();
+          return null;
         }
       }
 
       return optimisticMovement;
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const undoLastAction = useCallback(async () => {
@@ -1581,25 +1609,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             });
           } catch (err) {
             if (isRetryableSyncError(err)) {
-              enqueueOp({
-                id: generateUuid(),
-                kind: 'update_fields',
-                createdAt: nowIso,
-                payload: {
-                  id: updatedVariant.id,
-                  patch: toQueuedPatch({
-                    barcodes: updatedVariant.barcodes,
-                    updatedAt: updatedVariant.updatedAt,
-                    updatedBy: updatedVariant.updatedBy,
-                  }),
-                },
-              });
+              await recoverFromLostWrite();
+              return;
             }
           }
         }
       }
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const unbindBarcodeFromVariant = useCallback(
@@ -1641,24 +1658,12 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           });
         } catch (err) {
           if (isRetryableSyncError(err)) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'update_fields',
-              createdAt: nowIso,
-              payload: {
-                id: variantToSync.id,
-                patch: toQueuedPatch({
-                  barcodes: variantToSync.barcodes,
-                  updatedAt: variantToSync.updatedAt,
-                  updatedBy: variantToSync.updatedBy,
-                }),
-              },
-            });
+            await recoverFromLostWrite();
           }
         }
       }
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const addVariant = useCallback(
@@ -1784,18 +1789,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             return { status: 'created', variant: created };
           }
 
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'upsert',
-            createdAt: nowIso,
-            payload: { variant: created, initMovement },
-          });
+          await recoverFromLostWrite();
+          return { status: 'failed', error: LOST_WRITE_TR_MESSAGE };
         }
       }
 
       return { status: 'created', variant: created };
     },
-    [enqueueOp, findVariantByKey, notifyLocalTabs]
+    [recoverFromLostWrite, findVariantByKey, notifyLocalTabs]
   );
 
   const updateVariant = useCallback(
@@ -2024,38 +2025,18 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             };
           }
 
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'update_fields',
-            createdAt: nowIso,
-            payload: { id, patch: toQueuedPatch(fieldPatch) },
-          });
-          if (qtyDelta !== 0) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'adjust',
-              createdAt: nowIso,
-              payload: {
-                variantId: id,
-                delta: qtyDelta,
-                type: qtyMovementType,
-                staffName: actor,
-                note: qtyMovementNote,
-                localMovementId: optimisticMovement?.id,
-              },
-            });
-          }
+          await recoverFromLostWrite();
+          return { ok: false, error: LOST_WRITE_TR_MESSAGE };
         }
       }
 
       return { ok: true };
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const deleteVariant = useCallback(
     async (id: string) => {
-      const nowIso = new Date().toISOString();
       const nextVariants = variantsRef.current.filter((v) => v.id !== id);
       writeStorageJson(STORAGE_KEYS.variants, nextVariants);
       setVariants(nextVariants);
@@ -2067,22 +2048,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           await deleteVariantCloud(cfg, id);
         } catch (err) {
           if (isRetryableSyncError(err)) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'delete',
-              createdAt: nowIso,
-              payload: { id },
-            });
+            await recoverFromLostWrite();
           }
         }
       }
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const deleteModel = useCallback(
     async (model: string) => {
-      const nowIso = new Date().toISOString();
       const targetKey = getModelDedupeKey(model);
       const matchingIds = variantsRef.current
         .filter((v) => getModelDedupeKey(v.model) === targetKey)
@@ -2100,17 +2075,12 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           await deleteVariantsByIdsCloud(cfg, matchingIds);
         } catch (err) {
           if (isRetryableSyncError(err)) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'delete_ids',
-              createdAt: nowIso,
-              payload: { ids: matchingIds },
-            });
+            await recoverFromLostWrite();
           }
         }
       }
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const bulkImportVariants = useCallback(
@@ -2294,30 +2264,15 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           if (isRetryableSyncError(err)) {
-            if (mode === 'replace') {
-              enqueueOp({
-                id: generateUuid(),
-                kind: 'replace_all',
-                createdAt: nowIso,
-                payload: { variants: nextVariants, movements: newMovements },
-              });
-            } else {
-              for (const v of touchedVariants) {
-                enqueueOp({
-                  id: generateUuid(),
-                  kind: 'upsert',
-                  createdAt: nowIso,
-                  payload: { variant: v },
-                });
-              }
-            }
+            await recoverFromLostWrite();
+            return { added: 0, updated: 0 };
           }
         }
       }
 
       return { added, updated };
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const batchUpdatePrices = useCallback(
@@ -2406,6 +2361,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       notifyLocalTabs();
 
       let cloudError: string | undefined;
+      let savedCount = 0;
       const cfg = cloudConfigRef.current;
       if (cfg.enabled) {
         for (const { variant, updatePrice, updateUrl } of touchedList) {
@@ -2422,6 +2378,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           };
           try {
             const saved = await updateVariantFieldsCloud(cfg, variant.id, fieldPatch);
+            savedCount += 1;
             setVariants((prev) => {
               const next = prev.map((v) => (v.id === saved.id ? saved : v));
               writeStorageJson(STORAGE_KEYS.variants, next);
@@ -2429,12 +2386,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             });
           } catch (err) {
             if (isRetryableSyncError(err)) {
-              enqueueOp({
-                id: generateUuid(),
-                kind: 'update_fields',
-                createdAt: nowIso,
-                payload: { id: variant.id, patch: toQueuedPatch(fieldPatch) },
-              });
+              await recoverFromLostWrite();
+              return { updatedCount: savedCount, cloudError: LOST_WRITE_TR_MESSAGE };
             } else {
               cloudError = formatSupabaseError(err, 'Fiyatlar buluta kaydedilemedi.');
             }
@@ -2444,7 +2397,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       return { updatedCount: touchedList.length, cloudError };
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const setStaffName = useCallback((name: string) => {
@@ -2846,6 +2799,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     setMonthlyTargets({});
     setUndoEntry(null);
     setPendingOps([]);
+    setConnectionLost(false);
+    setLostWriteNotice(null);
     setSyncStatus({
       mode: cfg.enabled ? 'cloud' : 'local',
       state: 'synced',
@@ -2977,7 +2932,6 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         return validation;
       }
 
-      const nowIso = new Date().toISOString();
       const storeCode = cloudConfigRef.current.storeCode || DEFAULT_STORE_CODE;
       const scopedVariants = validation.variants.map((v) => ({ ...v, storeCode }));
       const scopedMovements = validation.movements.map((m) => ({ ...m, storeCode }));
@@ -3001,12 +2955,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           setMovements(synced.movements);
         } catch (err) {
           if (isRetryableSyncError(err)) {
-            enqueueOp({
-              id: generateUuid(),
-              kind: 'replace_all',
-              createdAt: nowIso,
-              payload: { variants: scopedVariants, movements: scopedMovements },
-            });
+            await recoverFromLostWrite();
+            return {
+              ok: false,
+              message: 'Bağlantı koptu, yedek tam yüklenmemiş olabilir. Bağlantı gelince dosyayı tekrar yükleyin.',
+            };
           } else {
             return {
               ok: false,
@@ -3021,11 +2974,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         message: `${scopedVariants.length} varyant başarıyla geri yüklendi.`,
       };
     },
-    [enqueueOp, notifyLocalTabs]
+    [recoverFromLostWrite, notifyLocalTabs]
   );
 
   const resetAllDataToEmpty = useCallback(async () => {
-    const nowIso = new Date().toISOString();
     clearCachedInventoryClientState();
     writeStorageJson(STORAGE_KEYS.variants, []);
     writeStorageJson(STORAGE_KEYS.movements, []);
@@ -3048,22 +3000,20 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         setMovements(synced.movements);
       } catch (err) {
         if (isRetryableSyncError(err)) {
-          enqueueOp({
-            id: generateUuid(),
-            kind: 'replace_all',
-            createdAt: nowIso,
-            payload: { variants: [], movements: [] },
-          });
+          await recoverFromLostWrite();
         }
+        return false;
       }
     }
-  }, [enqueueOp, notifyLocalTabs]);
+    return true;
+  }, [recoverFromLostWrite, notifyLocalTabs]);
 
   const dismissUndo = useCallback(() => {
     setUndoEntry(null);
   }, []);
 
   const dismissSyncError = useCallback(() => {
+    setLostWriteNotice(null);
     setSyncStatus((prev) => ({ ...prev, errorMessage: undefined }));
   }, []);
 
@@ -3211,6 +3161,16 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             return syncedMap;
           });
         } catch (err) {
+          setMonthlyTargets((prev) => {
+            const rolled = { ...prev };
+            if (existingEntry) {
+              rolled[monthKey] = existingEntry;
+            } else {
+              delete rolled[monthKey];
+            }
+            writeStorageJson(STORAGE_KEYS.monthlyTargets, rolled);
+            return rolled;
+          });
           return {
             ok: false,
             error: formatSupabaseError(err, 'Aylık hedef buluta kaydedilemedi.'),
@@ -3222,6 +3182,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     },
     []
   );
+
+  const isOffline =
+    cloudConfig.enabled &&
+    (!browserOnline ||
+      (connectionLost && Boolean(authUser) && memberProfile?.status === 'approved'));
 
   const value: InventoryContextValue = {
     variants,
@@ -3243,6 +3208,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     undoEntry,
     dismissUndo,
     dismissSyncError,
+    isOffline,
+    lostWriteNotice,
     signInWithCredentials,
     signUpWithCredentials,
     signInWithGoogle,

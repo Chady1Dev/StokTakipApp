@@ -7,6 +7,7 @@ import { LoginScreen } from './components/auth/LoginScreen';
 import { PendingApprovalScreen } from './components/auth/PendingApprovalScreen';
 import { ResetPasswordScreen } from './components/auth/ResetPasswordScreen';
 import { BrandLogo } from './components/common/BrandLogo';
+import { OfflineScreen } from './components/common/OfflineScreen';
 import { Header } from './components/layout/Header';
 import { BottomNav } from './components/layout/BottomNav';
 import { PwaInstallPrompt } from './components/layout/PwaInstallPrompt';
@@ -33,6 +34,7 @@ function AppShell() {
     toggleTheme,
     syncStatus,
     dismissSyncError,
+    lostWriteNotice,
     signInWithCredentials,
     signUpWithCredentials,
     signInWithGoogle,
@@ -179,7 +181,7 @@ function AppShell() {
           onSelectVariant={(variant) => setSelectedVariant(variant)}
         />
 
-        {syncStatus.mode === 'cloud' && syncStatus.errorMessage && (
+        {syncStatus.mode === 'cloud' && (lostWriteNotice || syncStatus.errorMessage) && (
           <div className="px-4 pt-2.5">
             <div
               role="alert"
@@ -187,8 +189,8 @@ function AppShell() {
             >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
               <div className="min-w-0 flex-1 space-y-1.5">
-                <p className="font-bold leading-snug">{syncStatus.errorMessage}</p>
-                {activeTab !== 'settings' && (
+                <p className="font-bold leading-snug">{lostWriteNotice ?? syncStatus.errorMessage}</p>
+                {!lostWriteNotice && activeTab !== 'settings' && (
                   <button
                     type="button"
                     onClick={() => navigateToTab('settings')}
@@ -266,10 +268,23 @@ function AppShell() {
   );
 }
 
+/** Bağlantı yokken arkadaki ekran açık kalır ama dokunulamaz; yarım form kaybolmaz. */
+function OnlineOnlyApp() {
+  const { isOffline, reconnectCloud } = useInventory();
+  return (
+    <>
+      <div inert={isOffline}>
+        <AppShell />
+      </div>
+      {isOffline && <OfflineScreen onRetry={reconnectCloud} />}
+    </>
+  );
+}
+
 export function App() {
   return (
     <InventoryProvider>
-      <AppShell />
+      <OnlineOnlyApp />
     </InventoryProvider>
   );
 }
